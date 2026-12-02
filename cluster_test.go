@@ -800,6 +800,55 @@ func TestClusterClientInit(t *testing.T) {
 		}
 	})
 
+	t.Run("Refresh retains complete topology when candidates are partial", func(t *testing.T) {
+		var partial atomic.Bool
+		var partialQueries atomic.Int64
+		client, err := newClusterClient(
+			&ClientOption{
+				InitAddress:   []string{"127.0.9.1:9"},
+				ClusterOption: ClusterOption{RetainCompleteTopology: true},
+			},
+			func(dst string, opt *ClientOption) conn {
+				return &mockConn{
+					AddrFn: func() string { return dst },
+					DoFn: func(cmd Completed) RedisResult {
+						if partial.Load() {
+							partialQueries.Add(1)
+							return singleShardResp2
+						}
+						return shardsResp
+					},
+					VersionFn: func() int { return 8 },
+				}
+			},
+			newRetryer(defaultRetryDelayFn),
+		)
+		if err != nil {
+			t.Fatalf("unexpected err %v", err)
+		}
+		defer client.Close()
+
+		const slot = 1234
+		before := client._pick(slot, false)
+		if before == nil {
+			t.Fatal("expected initial complete topology")
+		}
+
+		partial.Store(true)
+		if err := client.refresh(context.Background()); err != nil {
+			t.Fatalf("unexpected err %v", err)
+		}
+		if got := client._pick(slot, false); got != before {
+			t.Fatal("partial refresh replaced the previous complete slot owner")
+		}
+		if got := client._pick(0, false); got == nil {
+			t.Fatal("partial refresh removed a previously covered slot")
+		}
+		if partialQueries.Load() < 2 {
+			t.Fatalf("partial refresh queried %d node(s), want multiple candidates", partialQueries.Load())
+		}
+	})
+
 	t.Run("Refresh prefers InitAddress only", func(t *testing.T) {
 		var mu sync.Mutex
 		var calls []string
@@ -12580,5 +12629,60 @@ func TestClusterClientSendToReplicasConnsSurviveFailover(t *testing.T) {
 	}
 	if !readonly[redirect] {
 		t.Fatal("a conn dialed by redirectOrNew should be dialed with READONLY")
+	}
+}
+
+func TestClusterClientRetainCompleteTopologyRuntimeFlag(t *testing.T) {
+	var partial, enabled atomic.Bool
+	client, err := newClusterClient(
+		&ClientOption{
+			InitAddress: []string{"127.0.9.1:9"},
+			ClusterOption: ClusterOption{
+				RetainCompleteTopology:     true,
+				RetainCompleteTopologyFunc: enabled.Load,
+			},
+		},
+		func(dst string, opt *ClientOption) conn {
+			return &mockConn{
+				AddrFn: func() string { return dst },
+				DoFn: func(cmd Completed) RedisResult {
+					if partial.Load() {
+						return singleShardResp2
+					}
+					return shardsResp
+				},
+				VersionFn: func() int { return 8 },
+			}
+		},
+		newRetryer(defaultRetryDelayFn),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	const slot = 1234
+	for _, retain := range []bool{false, true, false} {
+		// Restore complete coverage before testing each live flag transition.
+		partial.Store(false)
+		if err := client.refresh(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		before := client._pick(slot, false)
+		if before == nil {
+			t.Fatal("expected complete topology")
+		}
+		enabled.Store(retain)
+		partial.Store(true)
+		if err := client.refresh(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		got := client._pick(slot, false)
+		if retain && got != before {
+			t.Fatal("enabled flag did not retain the previous slot owner")
+		}
+		if !retain && got != nil {
+			t.Fatal("disabled flag did not restore partial topology replacement")
+		}
 	}
 }
