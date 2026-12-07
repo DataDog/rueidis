@@ -233,12 +233,20 @@ func getClusterSlots(c conn, timeout time.Duration, preferShards bool) clustersl
 
 func (c *clusterClient) _refresh() (err error) {
 	batchDelay := c.clusterRefreshBatchDelay()
-	result, err := c.refreshConns(c.clusterRefreshConns(), batchDelay)
+	retainComplete := c.opt.ClusterOption.RetainCompleteTopology
+	if enabled := c.opt.ClusterOption.RetainCompleteTopologyFunc; enabled != nil {
+		retainComplete = enabled()
+	}
+	result, coverage, err := c.refreshConns(c.clusterRefreshConns(), batchDelay, c.opt.TLSConfig != nil, retainComplete)
 	if err != nil {
 		return err
 	}
 
 	groups := result.parse(c.opt.TLSConfig != nil)
+	if retainComplete && coverage < len(c.wslots) && c.hasCompleteWriteSlots() {
+		return nil
+	}
+
 	conns := make(map[string]connrole, len(groups))
 	for master, g := range groups {
 		conns[master] = connrole{conn: c.connFn(master, c.opt)}
@@ -426,9 +434,46 @@ func (c *clusterClient) clusterRefreshConns() []conn {
 	return pending
 }
 
-func (c *clusterClient) refreshConns(pending []conn, batchDelay time.Duration) (result clusterslots, err error) {
+func (c *clusterClient) hasCompleteWriteSlots() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for _, cc := range c.wslots {
+		if cc == nil {
+			return false
+		}
+	}
+	return true
+}
+
+func clusterSlotCoverage(groups map[string]group) int {
+	var covered [16384]bool
+	total := 0
+	for _, g := range groups {
+		for _, slotRange := range g.slots {
+			start, end := slotRange[0], slotRange[1]
+			if start < 0 {
+				start = 0
+			}
+			if end >= int64(len(covered)) {
+				end = int64(len(covered) - 1)
+			}
+			for slot := start; slot <= end; slot++ {
+				if !covered[slot] {
+					covered[slot] = true
+					total++
+				}
+			}
+		}
+	}
+	return total
+}
+
+func (c *clusterClient) refreshConns(pending []conn, batchDelay time.Duration, tls bool, retainComplete bool) (best clusterslots, bestCoverage int, err error) {
 	results := make(chan clusterslots, len(pending))
 	preferShards := c.opt.ClusterOption.PreferClusterShards
+	bestCoverage = -1
+	var last clusterslots
+	var firstErr error
 	for i := 0; i < len(pending); i++ {
 		if i&3 == 0 { // batch CLUSTER SLOTS/CLUSTER SHARDS for every 4 connections
 			if i > 0 && batchDelay > 0 {
@@ -440,13 +485,46 @@ func (c *clusterClient) refreshConns(pending []conn, batchDelay time.Duration) (
 				}(pending[j], c.opt.ConnWriteTimeout, preferShards)
 			}
 		}
-		result = <-results
-		err = result.reply.Error()
-		if len(result.reply.val.values()) != 0 {
-			break
+
+		result := <-results
+		last = result
+		resultErr := result.reply.Error()
+		if !retainComplete {
+			err = resultErr
+			if len(result.reply.val.values()) != 0 {
+				return result, clusterSlotCoverage(result.parse(tls)), err
+			}
+			continue
+		}
+		if resultErr != nil && firstErr == nil {
+			firstErr = resultErr
+		}
+		if resultErr == nil && len(result.reply.val.values()) != 0 {
+			coverage := clusterSlotCoverage(result.parse(tls))
+			if coverage > bestCoverage {
+				best = result
+				bestCoverage = coverage
+			}
+			if coverage == len(c.wslots) {
+				return best, bestCoverage, nil
+			}
+		}
+
+		// All four requests in this batch were already started. If at least
+		// one returned topology, inspect the whole batch and use its most
+		// complete view rather than launching more connections. A later
+		// refresh will sample another shuffled batch if all four are partial.
+		if (i&3 == 3 || i == len(pending)-1) && bestCoverage >= 0 {
+			return best, bestCoverage, nil
 		}
 	}
-	return result, err
+	if bestCoverage >= 0 {
+		return best, bestCoverage, nil
+	}
+	if !retainComplete {
+		return last, 0, err
+	}
+	return last, 0, firstErr
 }
 
 func (c *clusterClient) single() (conn conn) {

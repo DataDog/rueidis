@@ -353,6 +353,17 @@ type ClusterOption struct {
 	// Enable this ONLY if your engine's CLUSTER SHARDS is fixed: Valkey >= 7.2.6 or Redis >= 8.0.
 	// Do NOT enable it on Redis 7.x: its CLUSTER SHARDS returns wrong topology after a failover.
 	PreferClusterShards bool
+
+	// RetainCompleteTopology keeps the previous complete 16,384-slot map when
+	// a refresh returns partial coverage. The client continues following MOVED
+	// redirects while later refreshes converge. When a response is partial,
+	// the client prefers a complete response from another node in the same
+	// refresh batch.
+	RetainCompleteTopology bool
+
+	// RetainCompleteTopologyFunc, when non-nil, overrides RetainCompleteTopology
+	// at the start of each topology refresh. It must be safe for concurrent use.
+	RetainCompleteTopologyFunc func() bool
 }
 
 // StandaloneOption is the options for the standalone client.
