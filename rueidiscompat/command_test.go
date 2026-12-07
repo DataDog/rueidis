@@ -29,11 +29,14 @@ package rueidiscompat
 import (
 	"errors"
 	"fmt"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/redis/rueidis"
 	"github.com/redis/rueidis/mock"
 )
 
@@ -401,6 +404,13 @@ var _ = Describe("Commands", func() {
 			Expect(cmd.Err()).To(Equal(err))
 		}
 		{
+			cmd := &StringStringStringMapCmd{}
+			cmd.SetVal(map[string]map[string]string{"a": {"k": "v"}})
+			Expect(cmd.Val()).To(Equal(map[string]map[string]string{"a": {"k": "v"}}))
+			cmd.SetErr(err)
+			Expect(cmd.Err()).To(Equal(err))
+		}
+		{
 			cmd := &StringIntMapCmd{}
 			cmd.SetVal(map[string]int64{"a": 1})
 			Expect(cmd.Val()).To(Equal(map[string]int64{"a": 1}))
@@ -485,6 +495,23 @@ var _ = Describe("Commands", func() {
 			cmd := &TimeCmd{}
 			cmd.SetVal(time.Time{})
 			Expect(cmd.Val()).To(Equal(time.Time{}))
+			cmd.SetErr(err)
+			Expect(cmd.Err()).To(Equal(err))
+		}
+		{
+			cmd := &LatencyCmd{}
+			cmd.SetVal([]Latency{{
+				Name:   "command",
+				Time:   time.Unix(100, 0),
+				Latest: time.Millisecond,
+				Max:    2 * time.Millisecond,
+			}})
+			Expect(cmd.Val()).To(Equal([]Latency{{
+				Name:   "command",
+				Time:   time.Unix(100, 0),
+				Latest: time.Millisecond,
+				Max:    2 * time.Millisecond,
+			}}))
 			cmd.SetErr(err)
 			Expect(cmd.Err()).To(Equal(err))
 		}
@@ -683,6 +710,46 @@ func testCmd(resp3 bool) {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(tm2).To(BeTemporally("==", tm))
 	})
+
+	It("InfoMap", func() {
+		cmd := adapter.InfoMap(ctx)
+		Expect(cmd.Err()).NotTo(HaveOccurred())
+	})
+
+	It("parseInfoString", func() {
+		txt := `#server
+redis_version:6.2.5
+used_memory:1024
+#clients
+connected_clients:10
+`
+		got := parseInfoString(txt)
+		Expect(got).To(Equal(map[string]map[string]string{
+			"server": {
+				"redis_version": "6.2.5",
+				"used_memory":   "1024",
+			},
+			"clients": {
+				"connected_clients": "10",
+			},
+		}))
+	})
+}
+
+func TestParseInfoString(t *testing.T) {
+	txt := `#server
+redis_version:6.2.5
+used_memory:1024
+#clients
+connected_clients:10
+`
+	got := parseInfoString(txt)
+	if got["server"]["redis_version"] != "6.2.5" || got["server"]["used_memory"] != "1024" {
+		t.Fatalf("unexpected server section: %v", got["server"])
+	}
+	if got["clients"]["connected_clients"] != "10" {
+		t.Fatalf("unexpected clients section: %v", got["clients"])
+	}
 }
 
 func TestGeoSearchQueryArgs(t *testing.T) {
@@ -1064,6 +1131,14 @@ func TestCommandErrorHandling(t *testing.T) {
 			expected: "initial error",
 		},
 		{
+			name: "LatencyCmd",
+			command: func() error {
+				cmd := newLatencyCmd(mockRes)
+				return cmd.Err()
+			},
+			expected: "initial error",
+		},
+		{
 			name: "XInfoConsumersCmd",
 			command: func() error {
 				cmd := newXInfoConsumersCmd(mockRes)
@@ -1185,6 +1260,417 @@ func TestClientInfoParsing(t *testing.T) {
 	if info.Addr != "127.0.0.1:6379" {
 		t.Errorf("Expected Addr to be '127.0.0.1:6379', got '%s'", info.Addr)
 	}
+}
+
+func TestStringCmdBool(t *testing.T) {
+	t.Parallel()
+
+	cmdErr := fmt.Errorf("injected")
+	cmd := &StringCmd{}
+	cmd.SetErr(cmdErr)
+	b, err := cmd.Bool()
+	if err != cmdErr || b != false {
+		t.Fatalf("Bool() with SetErr = (%v, %v), want (false, cmdErr)", b, err)
+	}
+
+	tests := []struct {
+		input string
+		want  bool
+		isErr bool
+	}{
+		{"0", false, false},
+		{"1", true, false},
+		{"false", false, false},
+		{"true", true, false},
+		{"", false, true},
+		{"garbage", false, true},
+	}
+	for _, tt := range tests {
+		c := &StringCmd{}
+		c.SetVal(tt.input)
+		got, err := c.Bool()
+		if tt.isErr {
+			if err == nil {
+				t.Errorf("input %q: got (%v, nil), want error", tt.input, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("input %q: unexpected error: %v", tt.input, err)
+			continue
+		}
+		if got != tt.want {
+			t.Errorf("input %q: got %v, want %v", tt.input, got, tt.want)
+		}
+	}
+}
+
+func TestStringCmdFromInteger(t *testing.T) {
+	t.Parallel()
+
+	res := mock.Result(mock.RedisInt64(1))
+	cmd := newStringCmd(res)
+	if err := cmd.Err(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := cmd.Val(); got != "1" {
+		t.Fatalf("got %q, want %q", got, "1")
+	}
+
+	statusCmd := newStatusCmd(res)
+	if err := statusCmd.Err(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := statusCmd.Val(); got != "1" {
+		t.Fatalf("got %q, want %q", got, "1")
+	}
+}
+
+func TestLatencyCmdFrom(t *testing.T) {
+	t.Parallel()
+
+	t.Run("success with 4 elements", func(t *testing.T) {
+		res := mock.Result(mock.RedisArray(
+			mock.RedisArray(
+				mock.RedisString("command"),
+				mock.RedisInt64(1700000000),
+				mock.RedisInt64(15),
+				mock.RedisInt64(30),
+			),
+		))
+		cmd := newLatencyCmd(res)
+		if err := cmd.Err(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		val := cmd.Val()
+		if len(val) != 1 {
+			t.Fatalf("expected 1 entry, got %d", len(val))
+		}
+		expected := Latency{
+			Name:   "command",
+			Time:   time.Unix(1700000000, 0),
+			Latest: 15 * time.Millisecond,
+			Max:    30 * time.Millisecond,
+		}
+		if val[0] != expected {
+			t.Fatalf("got %+v, want %+v", val[0], expected)
+		}
+	})
+
+	t.Run("forward compatibility with extra fields", func(t *testing.T) {
+		res := mock.Result(mock.RedisArray(
+			mock.RedisArray(
+				mock.RedisString("command"),
+				mock.RedisInt64(1700000000),
+				mock.RedisInt64(15),
+				mock.RedisInt64(30),
+				mock.RedisString("extra_field"),
+			),
+		))
+		cmd := newLatencyCmd(res)
+		if err := cmd.Err(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		val := cmd.Val()
+		if len(val) != 1 || val[0].Name != "command" || val[0].Latest != 15*time.Millisecond || val[0].Max != 30*time.Millisecond {
+			t.Fatalf("unexpected value: %+v", val)
+		}
+	})
+
+	t.Run("empty array", func(t *testing.T) {
+		res := mock.Result(mock.RedisArray())
+		cmd := newLatencyCmd(res)
+		if err := cmd.Err(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(cmd.Val()) != 0 {
+			t.Fatalf("expected empty slice, got %+v", cmd.Val())
+		}
+	})
+
+	t.Run("inner entry not an array", func(t *testing.T) {
+		res := mock.Result(mock.RedisArray(mock.RedisString("not_an_array")))
+		cmd := newLatencyCmd(res)
+		if cmd.Err() == nil {
+			t.Fatal("expected error, got nil")
+		}
+	})
+
+	t.Run("fewer than 4 fields", func(t *testing.T) {
+		res := mock.Result(mock.RedisArray(
+			mock.RedisArray(
+				mock.RedisString("command"),
+				mock.RedisInt64(1700000000),
+				mock.RedisInt64(15),
+			),
+		))
+		cmd := newLatencyCmd(res)
+		if cmd.Err() == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if !strings.Contains(cmd.Err().Error(), "expected at least 4") {
+			t.Fatalf("unexpected error message: %v", cmd.Err())
+		}
+	})
+
+	t.Run("invalid name type", func(t *testing.T) {
+		res := mock.Result(mock.RedisArray(
+			mock.RedisArray(
+				mock.RedisInt64(123),
+				mock.RedisInt64(1700000000),
+				mock.RedisInt64(15),
+				mock.RedisInt64(30),
+			),
+		))
+		cmd := newLatencyCmd(res)
+		if cmd.Err() == nil {
+			t.Fatal("expected error, got nil")
+		}
+	})
+
+	t.Run("invalid timestamp type", func(t *testing.T) {
+		res := mock.Result(mock.RedisArray(
+			mock.RedisArray(
+				mock.RedisString("command"),
+				mock.RedisString("not_an_int"),
+				mock.RedisInt64(15),
+				mock.RedisInt64(30),
+			),
+		))
+		cmd := newLatencyCmd(res)
+		if cmd.Err() == nil {
+			t.Fatal("expected error, got nil")
+		}
+	})
+
+	t.Run("invalid latest type", func(t *testing.T) {
+		res := mock.Result(mock.RedisArray(
+			mock.RedisArray(
+				mock.RedisString("command"),
+				mock.RedisInt64(1700000000),
+				mock.RedisString("not_an_int"),
+				mock.RedisInt64(30),
+			),
+		))
+		cmd := newLatencyCmd(res)
+		if cmd.Err() == nil {
+			t.Fatal("expected error, got nil")
+		}
+	})
+
+	t.Run("invalid max type", func(t *testing.T) {
+		res := mock.Result(mock.RedisArray(
+			mock.RedisArray(
+				mock.RedisString("command"),
+				mock.RedisInt64(1700000000),
+				mock.RedisInt64(15),
+				mock.RedisString("not_an_int"),
+			),
+		))
+		cmd := newLatencyCmd(res)
+		if cmd.Err() == nil {
+			t.Fatal("expected error, got nil")
+		}
+	})
+}
+
+func TestKeyValueSliceCmdFrom(t *testing.T) {
+	t.Parallel()
+
+	want := []KeyValue{{Key: "f1", Value: "v1"}, {Key: "f2", Value: "v2"}}
+
+	t.Run("RESP3 array of pairs", func(t *testing.T) {
+		res := mock.Result(mock.RedisArray(
+			mock.RedisArray(mock.RedisString("f1"), mock.RedisString("v1")),
+			mock.RedisArray(mock.RedisString("f2"), mock.RedisString("v2")),
+		))
+		cmd := newKeyValueSliceCmd(res)
+		if err := cmd.Err(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := cmd.Val(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("RESP2 flat array", func(t *testing.T) {
+		res := mock.Result(mock.RedisArray(
+			mock.RedisString("f1"), mock.RedisString("v1"),
+			mock.RedisString("f2"), mock.RedisString("v2"),
+		))
+		cmd := newKeyValueSliceCmd(res)
+		if err := cmd.Err(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := cmd.Val(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("empty array", func(t *testing.T) {
+		cmd := newKeyValueSliceCmd(mock.Result(mock.RedisArray()))
+		if err := cmd.Err(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(cmd.Val()) != 0 {
+			t.Fatalf("expected empty slice, got %+v", cmd.Val())
+		}
+	})
+
+	t.Run("error", func(t *testing.T) {
+		err := errors.New("any")
+		cmd := newKeyValueSliceCmd(mock.ErrorResult(err))
+		if cmd.Err() != err {
+			t.Fatalf("got error %v, want %v", cmd.Err(), err)
+		}
+	})
+}
+
+func TestZSliceSingleCmdFrom(t *testing.T) {
+	t.Parallel()
+
+	want := []Z{{Member: "one", Score: 1}}
+
+	t.Run("RESP3 member and score", func(t *testing.T) {
+		res := mock.Result(mock.RedisArray(mock.RedisString("one"), mock.RedisFloat64(1)))
+		cmd := newZSliceSingleCmd(res)
+		if err := cmd.Err(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := cmd.Val(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("RESP2 member and score", func(t *testing.T) {
+		res := mock.Result(mock.RedisArray(mock.RedisString("one"), mock.RedisString("1")))
+		cmd := newZSliceSingleCmd(res)
+		if err := cmd.Err(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := cmd.Val(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("empty array", func(t *testing.T) {
+		cmd := newZSliceSingleCmd(mock.Result(mock.RedisArray()))
+		if err := cmd.Err(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(cmd.Val()) != 0 {
+			t.Fatalf("expected empty slice, got %+v", cmd.Val())
+		}
+	})
+
+	t.Run("error", func(t *testing.T) {
+		err := errors.New("any")
+		cmd := newZSliceSingleCmd(mock.ErrorResult(err))
+		if cmd.Err() != err {
+			t.Fatalf("got error %v, want %v", cmd.Err(), err)
+		}
+	})
+}
+
+func TestTopKInfoCmdFrom(t *testing.T) {
+	t.Parallel()
+
+	want := TopKInfo{K: 3, Width: 8, Depth: 7, Decay: 0.9}
+
+	t.Run("RESP3 map", func(t *testing.T) {
+		res := mock.Result(mock.RedisMap(map[string]rueidis.RedisMessage{
+			"k":     mock.RedisInt64(3),
+			"width": mock.RedisInt64(8),
+			"depth": mock.RedisInt64(7),
+			"decay": mock.RedisFloat64(0.9),
+		}))
+		cmd := newTopKInfoCmd(res)
+		if err := cmd.Err(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := cmd.Val(); got != want {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("RESP2 flat array", func(t *testing.T) {
+		res := mock.Result(mock.RedisArray(
+			mock.RedisString("k"), mock.RedisInt64(3),
+			mock.RedisString("width"), mock.RedisInt64(8),
+			mock.RedisString("depth"), mock.RedisInt64(7),
+			mock.RedisString("decay"), mock.RedisString("0.9"),
+		))
+		cmd := newTopKInfoCmd(res)
+		if err := cmd.Err(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := cmd.Val(); got != want {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("odd-length array", func(t *testing.T) {
+		res := mock.Result(mock.RedisArray(
+			mock.RedisString("k"), mock.RedisInt64(3), mock.RedisString("width"),
+		))
+		if err := newTopKInfoCmd(res).Err(); err == nil {
+			t.Fatal("expected an error")
+		}
+	})
+
+}
+
+func TestClusterShardsCmdFrom(t *testing.T) {
+	t.Parallel()
+
+	want := []ClusterShard{{
+		Slots: []SlotRange{{Start: 0, End: 5460}},
+		Nodes: []Node{{ID: "n1", Endpoint: "127.0.0.1", IP: "127.0.0.1", Port: 30001, Role: "master", ReplicationOffset: 72156, Health: "online"}},
+	}}
+
+	t.Run("RESP3 maps", func(t *testing.T) {
+		res := mock.Result(mock.RedisArray(mock.RedisMap(map[string]rueidis.RedisMessage{
+			"slots": mock.RedisArray(mock.RedisInt64(0), mock.RedisInt64(5460)),
+			"nodes": mock.RedisArray(mock.RedisMap(map[string]rueidis.RedisMessage{
+				"id":                 mock.RedisString("n1"),
+				"port":               mock.RedisInt64(30001),
+				"ip":                 mock.RedisString("127.0.0.1"),
+				"endpoint":           mock.RedisString("127.0.0.1"),
+				"role":               mock.RedisString("master"),
+				"replication-offset": mock.RedisInt64(72156),
+				"health":             mock.RedisString("online"),
+			})),
+		})))
+		cmd := newClusterShardsCmd(res)
+		if err := cmd.Err(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := cmd.Val(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("RESP2 flat arrays", func(t *testing.T) {
+		res := mock.Result(mock.RedisArray(mock.RedisArray(
+			mock.RedisString("slots"), mock.RedisArray(mock.RedisInt64(0), mock.RedisInt64(5460)),
+			mock.RedisString("nodes"), mock.RedisArray(mock.RedisArray(
+				mock.RedisString("id"), mock.RedisString("n1"),
+				mock.RedisString("port"), mock.RedisInt64(30001),
+				mock.RedisString("ip"), mock.RedisString("127.0.0.1"),
+				mock.RedisString("endpoint"), mock.RedisString("127.0.0.1"),
+				mock.RedisString("role"), mock.RedisString("master"),
+				mock.RedisString("replication-offset"), mock.RedisInt64(72156),
+				mock.RedisString("health"), mock.RedisString("online"),
+			)),
+		)))
+		cmd := newClusterShardsCmd(res)
+		if err := cmd.Err(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := cmd.Val(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+	})
 }
 
 // TestCacheHitCmd tests the IsCacheHit and setIsCacheHit functionality for Cmd
@@ -1447,5 +1933,184 @@ func TestCacheHitDurationCmd(t *testing.T) {
 	cmd.SetVal(time.Second)
 	if !cmd.IsCacheHit() {
 		t.Error("Expected IsCacheHit to remain true after SetVal, got false")
+	}
+}
+
+func TestACLTypesAndConstants(t *testing.T) {
+	// Verify compatibility of ClientInfo, ACLLogEntry, ClientFlags, and constants
+	var flags ClientFlags = ClientSlave | ClientMaster | ClientPubSub
+	if flags&ClientSlave == 0 {
+		t.Errorf("expected ClientSlave bit set")
+	}
+
+	info := &ClientInfo{
+		Addr:  "127.0.0.1:1234",
+		Flags: flags,
+	}
+	if info.Addr != "127.0.0.1:1234" {
+		t.Errorf("unexpected addr: %s", info.Addr)
+	}
+
+	entry := &ACLLogEntry{
+		Count:      1,
+		Reason:     "auth",
+		ClientInfo: info,
+	}
+	if entry.Reason != "auth" || entry.ClientInfo.Flags != flags {
+		t.Errorf("unexpected entry: %+v", entry)
+	}
+}
+
+func TestClientInfoFlagsAndErrors(t *testing.T) {
+	cases := []struct {
+		name  string
+		flags string
+		want  ClientFlags
+	}{
+		{"single unknown", "m", 0},
+		{"multiple unknown", "go", 0},
+		{"known plus unknown", "tm", ClientTracking},
+		{"known combo plus unknown", "Btm", ClientTrackingBCAST | ClientTracking},
+		{"no-flag sentinel", "N", 0},
+		{"redis newer flags", "SMCIiE", ClientSlave | ClientMaster},
+		{
+			"all known flags",
+			"SOMPxbtRBdcuAUreT",
+			ClientSlave | ClientMonitor | ClientMaster | ClientPubSub | ClientMulti |
+				ClientBlocked | ClientTracking | ClientTrackingBrokenRedir | ClientTrackingBCAST |
+				ClientDirtyCAS | ClientCloseAfterCommand | ClientUnBlocked | ClientCloseASAP |
+				ClientUnixSocket | ClientReadOnly | ClientNoEvict | ClientNoTouch,
+		},
+	}
+	for _, tc := range cases {
+		t.Run("flags_"+tc.name, func(t *testing.T) {
+			info, err := stringToClientInfo("id=1 addr=127.0.0.1:6379 flags=" + tc.flags + " db=0")
+			if err != nil {
+				t.Fatalf("stringToClientInfo(flags=%q) errored: %v", tc.flags, err)
+			}
+			if info.Flags&tc.want != tc.want {
+				t.Fatalf("flags=%q: Flags=%b, want bits %b set", tc.flags, info.Flags, tc.want)
+			}
+		})
+	}
+
+	if _, err := stringToClientInfo("not_a_kv"); err == nil {
+		t.Errorf("expected error on non-kv token")
+	}
+	if _, err := stringToClientInfo("id=not_an_int"); err == nil {
+		t.Errorf("expected error on invalid numeric value")
+	}
+}
+
+func TestACLLogCmd(t *testing.T) {
+	t.Run("RESP3 map format", func(t *testing.T) {
+		entryMap := mock.RedisMap(map[string]rueidis.RedisMessage{
+			"count":                  mock.RedisInt64(1),
+			"reason":                 mock.RedisString("command"),
+			"context":                mock.RedisString("toplevel"),
+			"object":                 mock.RedisString("set"),
+			"username":               mock.RedisString("testuser"),
+			"age-seconds":            mock.RedisFloat64(4.5),
+			"client-info":            mock.RedisString("id=100 addr=127.0.0.1:9999 flags=N"),
+			"entry-id":               mock.RedisInt64(42),
+			"timestamp-created":      mock.RedisInt64(1600000000),
+			"timestamp-last-updated": mock.RedisInt64(1600000001),
+		})
+		res := mock.Result(mock.RedisArray(entryMap))
+
+		entries, err := newACLLogCmd(res).Result()
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if len(entries) != 1 {
+			t.Fatalf("expected 1 entry, got %d", len(entries))
+		}
+		e := entries[0]
+		if e.Count != 1 {
+			t.Errorf("expected count 1, got %d", e.Count)
+		}
+		if e.Reason != "command" || e.Context != "toplevel" || e.Object != "set" || e.Username != "testuser" {
+			t.Errorf("unexpected entry fields: %s, %s, %s, %s", e.Reason, e.Context, e.Object, e.Username)
+		}
+		if e.AgeSeconds != 4.5 {
+			t.Errorf("expected age 4.5, got %f", e.AgeSeconds)
+		}
+		if e.EntryID != 42 || e.TimestampCreated != 1600000000 || e.TimestampLastUpdated != 1600000001 {
+			t.Errorf("unexpected id/timestamps: %d, %d, %d", e.EntryID, e.TimestampCreated, e.TimestampLastUpdated)
+		}
+		if e.ClientInfo == nil || e.ClientInfo.ID != 100 {
+			t.Errorf("expected client-info ID 100")
+		}
+	})
+
+	t.Run("RESP2 flat array format", func(t *testing.T) {
+		entryFlat := mock.RedisArray(
+			mock.RedisString("count"), mock.RedisInt64(3),
+			mock.RedisString("reason"), mock.RedisString("key"),
+			mock.RedisString("object"), mock.RedisString("secret_key"),
+			mock.RedisString("username"), mock.RedisString("alice"),
+		)
+		res := mock.Result(mock.RedisArray(entryFlat))
+
+		entries, err := newACLLogCmd(res).Result()
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if len(entries) != 1 {
+			t.Fatalf("expected 1 entry, got %d", len(entries))
+		}
+		if entries[0].Reason != "key" || entries[0].Object != "secret_key" || entries[0].Username != "alice" {
+			t.Errorf("unexpected entry data: %v", entries[0])
+		}
+	})
+
+	t.Run("error result", func(t *testing.T) {
+		res := mock.ErrorResult(errors.New("err"))
+		if _, err := newACLLogCmd(res).Result(); err == nil {
+			t.Errorf("expected error")
+		}
+	})
+
+	t.Run("non-array message error", func(t *testing.T) {
+		res := mock.Result(mock.RedisString("not_an_array"))
+		if _, err := newACLLogCmd(res).Result(); err == nil {
+			t.Errorf("expected error on non-array message")
+		}
+	})
+
+	t.Run("non-map entry error", func(t *testing.T) {
+		res := mock.Result(mock.RedisArray(mock.RedisString("not_a_map")))
+		if _, err := newACLLogCmd(res).Result(); err == nil {
+			t.Errorf("expected error on non-map entry")
+		}
+	})
+
+	t.Run("invalid client-info type error", func(t *testing.T) {
+		entryMap := mock.RedisMap(map[string]rueidis.RedisMessage{
+			"client-info": mock.RedisInt64(123),
+		})
+		res := mock.Result(mock.RedisArray(entryMap))
+		if _, err := newACLLogCmd(res).Result(); err == nil {
+			t.Errorf("expected error on non-string client-info")
+		}
+	})
+}
+
+func TestCacheHitFromCachedResult(t *testing.T) {
+	cached := func(m rueidis.RedisMessage) rueidis.RedisResult {
+		var hit rueidis.RedisMessage
+		if err := hit.CacheUnmarshalView(m.CacheMarshal(nil)); err != nil {
+			t.Fatal(err)
+		}
+		return mock.Result(hit)
+	}
+	if !newIntCmd(cached(mock.RedisInt64(2))).IsCacheHit() {
+		t.Error("IntCmd: expected IsCacheHit to be true")
+	}
+	if !newDurationCmd(cached(mock.RedisInt64(60)), time.Second).IsCacheHit() {
+		t.Error("DurationCmd: expected IsCacheHit to be true")
+	}
+	if !newSliceCmd(cached(mock.RedisArray(mock.RedisArray(mock.RedisString("a")))), true).IsCacheHit() {
+		t.Error("SliceCmd (JSONObjKeys): expected IsCacheHit to be true")
 	}
 }

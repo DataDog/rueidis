@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -19,11 +20,10 @@ func MGetCache(client Client, ctx context.Context, ttl time.Duration, keys []str
 		return MGet(client, ctx, keys)
 	}
 	cmds := mgetcachecmdsp.Get(len(keys), len(keys))
-	defer mgetcachecmdsp.Put(cmds)
 	for i := range cmds.s {
 		cmds.s[i] = CT(client.B().Get().Key(keys[i]).Cache(), ttl)
 	}
-	return doMultiCache(client, ctx, cmds.s, keys)
+	return doMultiCache(client, ctx, cmds, keys)
 }
 
 func isCacheDisabled(client Client) bool {
@@ -66,11 +66,10 @@ func MSet(client Client, ctx context.Context, kvs map[string]string) map[string]
 	}
 
 	cmds := mgetcmdsp.Get(0, len(kvs))
-	defer mgetcmdsp.Put(cmds)
 	for k, v := range kvs {
 		cmds.s = append(cmds.s, client.B().Set().Key(k).Value(v).Build().Pin())
 	}
-	return doMultiSet(client, ctx, cmds.s)
+	return doMultiSet(client, ctx, cmds)
 }
 
 // MDel is a helper that consults the redis directly with multiple keys by grouping keys within the same slot into DELs
@@ -85,11 +84,28 @@ func MDel(client Client, ctx context.Context, keys []string) map[string]error {
 	}
 
 	cmds := mgetcmdsp.Get(len(keys), len(keys))
-	defer mgetcmdsp.Put(cmds)
 	for i, k := range keys {
 		cmds.s[i] = client.B().Del().Key(k).Build().Pin()
 	}
-	return doMultiSet(client, ctx, cmds.s)
+	return doMultiSet(client, ctx, cmds)
+}
+
+// MUnlink is a helper that consults the redis directly with multiple keys by grouping keys within the same slot into UNLINKs
+func MUnlink(client Client, ctx context.Context, keys []string) map[string]error {
+	if len(keys) == 0 {
+		return make(map[string]error)
+	}
+
+	switch client.(type) {
+	case *singleClient, *standalone, *sentinelClient:
+		return clientMUnlink(client, ctx, keys)
+	}
+
+	cmds := mgetcmdsp.Get(len(keys), len(keys))
+	for i, k := range keys {
+		cmds.s[i] = client.B().Unlink().Key(k).Build().Pin()
+	}
+	return doMultiSet(client, ctx, cmds)
 }
 
 // MSetNX is a helper that consults the redis directly with multiple keys by grouping keys within the same slot into MSETNXs or multiple SETNXs
@@ -104,11 +120,28 @@ func MSetNX(client Client, ctx context.Context, kvs map[string]string) map[strin
 	}
 
 	cmds := mgetcmdsp.Get(0, len(kvs))
-	defer mgetcmdsp.Put(cmds)
 	for k, v := range kvs {
 		cmds.s = append(cmds.s, client.B().Set().Key(k).Value(v).Nx().Build().Pin())
 	}
-	return doMultiSet(client, ctx, cmds.s)
+	return doMultiSet(client, ctx, cmds)
+}
+
+// MSetEX is a helper that consults the valkey directly with multiple keys by grouping keys within the same slot into MSETEXs or multiple SETs
+func MSetEX(client Client, ctx context.Context, kvs map[string]string, options ...string) map[string]error {
+	if len(kvs) == 0 {
+		return make(map[string]error)
+	}
+
+	switch client.(type) {
+	case *singleClient, *standalone, *sentinelClient:
+		return clientMSetEX(client, ctx, kvs, options, make(map[string]error, len(kvs)))
+	}
+
+	cmds := mgetcmdsp.Get(0, len(kvs))
+	for k, v := range kvs {
+		cmds.s = append(cmds.s, client.B().Arbitrary("SET").Keys(k).Args(v).Args(options...).Build().Pin())
+	}
+	return doMultiSet(client, ctx, cmds)
 }
 
 // JsonMGetCache is a helper that consults the client-side caches with multiple keys by grouping keys within the same slot into multiple JSON.GETs
@@ -117,11 +150,10 @@ func JsonMGetCache(client Client, ctx context.Context, ttl time.Duration, keys [
 		return make(map[string]RedisMessage), nil
 	}
 	cmds := mgetcachecmdsp.Get(len(keys), len(keys))
-	defer mgetcachecmdsp.Put(cmds)
 	for i := range cmds.s {
 		cmds.s[i] = CT(client.B().JsonGet().Key(keys[i]).Path(path).Cache(), ttl)
 	}
-	return doMultiCache(client, ctx, cmds.s, keys)
+	return doMultiCache(client, ctx, cmds, keys)
 }
 
 // JsonMGet is a helper that consults redis directly with multiple keys by grouping keys within the same slot into JSON.MGETs or multiple JSON.GETs
@@ -150,11 +182,10 @@ func JsonMSet(client Client, ctx context.Context, kvs map[string]string, path st
 	}
 
 	cmds := mgetcmdsp.Get(0, len(kvs))
-	defer mgetcmdsp.Put(cmds)
 	for k, v := range kvs {
 		cmds.s = append(cmds.s, client.B().JsonSet().Key(k).Path(path).Value(v).Build().Pin())
 	}
-	return doMultiSet(client, ctx, cmds.s)
+	return doMultiSet(client, ctx, cmds)
 }
 
 // DecodeSliceOfJSON is a helper that struct-scans each RedisMessage into dest, which must be a slice of the pointer.
@@ -202,6 +233,22 @@ func clientMSet(client Client, ctx context.Context, mset string, kvs map[string]
 	return ret
 }
 
+func clientMSetEX(client Client, ctx context.Context, kvs map[string]string, options []string, ret map[string]error) map[string]error {
+	cmd := client.B().Arbitrary("MSETEX", strconv.Itoa(len(kvs)))
+	for k, v := range kvs {
+		cmd = cmd.Args(k, v)
+	}
+	cmd = cmd.Args(options...)
+	ok, err := client.Do(ctx, cmd.Build()).AsBool()
+	if err == nil && !ok {
+		err = ErrMSetEXNotSet
+	}
+	for k := range kvs {
+		ret[k] = err
+	}
+	return ret
+}
+
 func clientJSONMSet(client Client, ctx context.Context, kvs map[string]string, path string, ret map[string]error) map[string]error {
 	cmd := intl.JsonMsetTripletValue(client.B().JsonMset())
 	for k, v := range kvs {
@@ -223,9 +270,18 @@ func clientMDel(client Client, ctx context.Context, keys []string) map[string]er
 	return ret
 }
 
-func doMultiCache(cc Client, ctx context.Context, cmds []CacheableTTL, keys []string) (ret map[string]RedisMessage, err error) {
+func clientMUnlink(client Client, ctx context.Context, keys []string) map[string]error {
+	err := client.Do(ctx, client.B().Unlink().Key(keys...).Build()).Error()
+	ret := make(map[string]error, len(keys))
+	for _, key := range keys {
+		ret[key] = err
+	}
+	return ret
+}
+
+func doMultiCache(cc Client, ctx context.Context, buf *mgetcachecmds, keys []string) (ret map[string]RedisMessage, err error) {
 	ret = make(map[string]RedisMessage, len(keys))
-	resps := cc.DoMultiCache(ctx, cmds...)
+	resps := cc.DoMultiCache(ctx, buf.s...)
 	defer resultsp.Put(&redisresults{s: resps})
 	for i, resp := range resps {
 		if err := resp.NonRedisError(); err != nil {
@@ -233,18 +289,31 @@ func doMultiCache(cc Client, ctx context.Context, cmds []CacheableTTL, keys []st
 		}
 		ret[keys[i]] = resp.val
 	}
+	mgetcachecmdsp.Put(buf)
 	return ret, nil
 }
 
-func doMultiSet(cc Client, ctx context.Context, cmds []Completed) (ret map[string]error) {
+// doMultiSet runs DoMulti, recycles each Completed on success, and returns buf to
+// mgetcmdsp when every result has no non-Redis error. If any non-Redis error
+// occurs (e.g. context deadline), the auto-pipelining writer may still be
+// reading buf.s, so buf is not Put back.
+func doMultiSet(cc Client, ctx context.Context, buf *mgetcmds) (ret map[string]error) {
+	cmds := buf.s
 	ret = make(map[string]error, len(cmds))
 	resps := cc.DoMulti(ctx, cmds...)
+	recycle := true
 	for i, resp := range resps {
-		if ret[cmds[i].Commands()[1]] = resp.Error(); resp.NonRedisError() == nil {
+		ret[cmds[i].Commands()[1]] = resp.Error()
+		if resp.NonRedisError() != nil {
+			recycle = false
+		} else {
 			intl.PutCompletedForce(cmds[i])
 		}
 	}
 	resultsp.Put(&redisresults{s: resps})
+	if recycle {
+		mgetcmdsp.Put(buf)
+	}
 	return ret
 }
 
@@ -265,7 +334,6 @@ func clusterMGet(client Client, ctx context.Context, keys []string) (ret map[str
 	hint := len(keys) / 2
 	slotIdx := make(map[uint16]int, hint)
 	cmds := mgetcmdsp.Get(0, hint)
-	defer mgetcmdsp.Put(cmds)
 
 	for _, key := range keys {
 		slot := intl.Slot(key)
@@ -289,11 +357,9 @@ func clusterMGet(client Client, ctx context.Context, keys []string) (ret map[str
 		for j, val := range arr {
 			ret[cmds.s[i].Commands()[j+1]] = val
 		}
-	}
-
-	for i := range cmds.s {
 		intl.PutCompletedForce(cmds.s[i])
 	}
+	mgetcmdsp.Put(cmds)
 	return ret, nil
 }
 
@@ -307,7 +373,6 @@ func clusterJsonMGet(client Client, ctx context.Context, keys []string, path str
 	hint := len(keys) / 2
 	slotIdx := make(map[uint16]int, hint)
 	cmds := mgetcmdsp.Get(0, hint)
-	defer mgetcmdsp.Put(cmds)
 
 	for _, key := range keys {
 		slot := intl.Slot(key)
@@ -335,17 +400,19 @@ func clusterJsonMGet(client Client, ctx context.Context, keys []string, path str
 		for j, val := range arr {
 			ret[cmds.s[i].Commands()[j+1]] = val
 		}
-	}
-
-	for i := range cmds.s {
 		intl.PutCompletedForce(cmds.s[i])
 	}
+	mgetcmdsp.Put(cmds)
 	return ret, nil
 }
 
 // ErrMSetNXNotSet is used in the MSetNX helper when the underlying MSETNX response is 0.
 // Ref: https://redis.io/commands/msetnx/
 var ErrMSetNXNotSet = errors.New("MSETNX: no key was set")
+
+// ErrMSetEXNotSet is used in the MSetEX helper when the underlying MSETEX response is 0.
+// Ref: https://valkey.io/commands/msetex/
+var ErrMSetEXNotSet = errors.New("MSETEX: no key was set")
 
 type Scanner struct {
 	next func(cursor uint64) (ScanEntry, error)
@@ -390,6 +457,40 @@ func (s *Scanner) Iter2() iter.Seq2[string, string] {
 }
 
 func (s *Scanner) Err() error {
+	return s.err
+}
+
+type ClusterScanner struct {
+	next func(cursor string) (ClusterScanEntry, error)
+	err  error
+}
+
+func NewClusterScanner(next func(cursor string) (ClusterScanEntry, error)) *ClusterScanner {
+	return &ClusterScanner{next: next}
+}
+
+func (s *ClusterScanner) scan() iter.Seq[[]string] {
+	return func(yield func([]string) bool) {
+		var e ClusterScanEntry
+		for e, s.err = s.next("0"); s.err == nil && yield(e.Elements) && e.Cursor != "0"; {
+			e, s.err = s.next(e.Cursor)
+		}
+	}
+}
+
+func (s *ClusterScanner) Iter() iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for vs := range s.scan() {
+			for _, v := range vs {
+				if !yield(v) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func (s *ClusterScanner) Err() error {
 	return s.err
 }
 

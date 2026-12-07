@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseURL(t *testing.T) {
@@ -34,6 +35,15 @@ func TestParseURL(t *testing.T) {
 	if opt, err := ParseURL("redis://?addr=:6380&addr=:6381"); err != nil || opt.InitAddress[0] != "localhost:6379" || opt.InitAddress[1] != "localhost:6380" || opt.InitAddress[2] != "localhost:6381" {
 		t.Fatalf("unexpected %v %v", opt, err)
 	}
+	if opt, err := ParseURL("redis://cache:6379?addr=:6380"); err != nil || opt.InitAddress[0] != "cache:6379" || opt.InitAddress[1] != "cache:6380" {
+		t.Fatalf("unexpected %v %v", opt, err)
+	}
+	if opt, err := ParseURL("redis://[::1]:6379?addr=:6380"); err != nil || opt.InitAddress[0] != "[::1]:6379" || opt.InitAddress[1] != "[::1]:6380" {
+		t.Fatalf("unexpected %v %v", opt, err)
+	}
+	if opt, err := ParseURL("redis://primary:6379?addr=replica.example&addr=[2001:db8::2]&addr=replica2:6380"); err != nil || len(opt.InitAddress) != 4 || opt.InitAddress[0] != "primary:6379" || opt.InitAddress[1] != "replica.example:6379" || opt.InitAddress[2] != "[2001:db8::2]:6379" || opt.InitAddress[3] != "replica2:6380" {
+		t.Fatalf("unexpected %v %v", opt, err)
+	}
 	if opt, err := ParseURL("redis://myhost:1234"); err != nil || opt.InitAddress[0] != "myhost:1234" {
 		t.Fatalf("unexpected %v %v", opt, err)
 	}
@@ -41,6 +51,9 @@ func TestParseURL(t *testing.T) {
 		t.Fatalf("unexpected %v %v", opt, err)
 	}
 	if opt, err := ParseURL("redis:///1"); err != nil || opt.SelectDB != 1 {
+		t.Fatalf("unexpected %v %v", opt, err)
+	}
+	if opt, err := ParseURL("redis://localhost:6379/"); err != nil || opt.SelectDB != 0 {
 		t.Fatalf("unexpected %v %v", opt, err)
 	}
 	if opt, err := ParseURL("redis:///a"); !strings.HasPrefix(err.Error(), "redis: invalid database number") {
@@ -57,6 +70,12 @@ func TestParseURL(t *testing.T) {
 	}
 	if opt, err := ParseURL("redis://?write_timeout=a"); !strings.HasPrefix(err.Error(), "redis: invalid write timeout") {
 		t.Fatalf("unexpected %v %v", opt, err)
+	}
+	if opt, err := ParseURL("redis://?write_timeout=2s"); err != nil || opt.ConnWriteTimeout != 2*time.Second {
+		t.Fatalf("write_timeout should set ConnWriteTimeout: %v %v", opt, err)
+	}
+	if opt, err := ParseURL("redis://?dial_timeout=3s&write_timeout=4s"); err != nil || opt.Dialer.Timeout != 3*time.Second || opt.ConnWriteTimeout != 4*time.Second {
+		t.Fatalf("dial/write timeouts must not clobber each other: dial=%v write=%v err=%v", opt.Dialer.Timeout, opt.ConnWriteTimeout, err)
 	}
 	if opt, err := ParseURL("rediss://?skip_verify"); err != nil || opt.TLSConfig == nil || !opt.TLSConfig.InsecureSkipVerify {
 		t.Fatalf("unexpected %v %v", opt, err)

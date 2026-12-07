@@ -14,9 +14,11 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/redis/rueidis/internal/cmds"
 )
 
-var slotsResp = newResult(slicemsg('*', []RedisMessage{
+var slotsResp = NewResult(slicemsg('*', []RedisMessage{
 	slicemsg('*', []RedisMessage{
 		{typ: ':', intlen: 0},
 		{typ: ':', intlen: 16383},
@@ -33,7 +35,7 @@ var slotsResp = newResult(slicemsg('*', []RedisMessage{
 	}),
 }), nil)
 
-var slotsMultiResp = newResult(slicemsg('*', []RedisMessage{
+var slotsMultiResp = NewResult(slicemsg('*', []RedisMessage{
 	slicemsg('*', []RedisMessage{
 		{typ: ':', intlen: 0},
 		{typ: ':', intlen: 8192},
@@ -64,7 +66,7 @@ var slotsMultiResp = newResult(slicemsg('*', []RedisMessage{
 	}),
 }), nil)
 
-var slotsMultiRespWithoutReplicas = newResult(slicemsg('*', []RedisMessage{
+var slotsMultiRespWithoutReplicas = NewResult(slicemsg('*', []RedisMessage{
 	slicemsg('*', []RedisMessage{
 		{typ: ':', intlen: 0},
 		{typ: ':', intlen: 8192},
@@ -85,7 +87,7 @@ var slotsMultiRespWithoutReplicas = newResult(slicemsg('*', []RedisMessage{
 	}),
 }), nil)
 
-var slotsMultiRespWithMultiReplicas = newResult(slicemsg('*', []RedisMessage{
+var slotsMultiRespWithMultiReplicas = NewResult(slicemsg('*', []RedisMessage{
 	slicemsg('*', []RedisMessage{
 		{typ: ':', intlen: 0},
 		{typ: ':', intlen: 8192},
@@ -136,7 +138,7 @@ var slotsMultiRespWithMultiReplicas = newResult(slicemsg('*', []RedisMessage{
 	}),
 }), nil)
 
-var singleSlotResp = newResult(slicemsg('*', []RedisMessage{
+var singleSlotResp = NewResult(slicemsg('*', []RedisMessage{
 	slicemsg('*', []RedisMessage{
 		{typ: ':', intlen: 0},
 		{typ: ':', intlen: 0},
@@ -148,7 +150,7 @@ var singleSlotResp = newResult(slicemsg('*', []RedisMessage{
 	}),
 }), nil)
 
-var singleSlotResp2 = newResult(slicemsg('*', []RedisMessage{
+var singleSlotResp2 = NewResult(slicemsg('*', []RedisMessage{
 	slicemsg('*', []RedisMessage{
 		{typ: ':', intlen: 0},
 		{typ: ':', intlen: 0},
@@ -160,7 +162,7 @@ var singleSlotResp2 = newResult(slicemsg('*', []RedisMessage{
 	}),
 }), nil)
 
-var singleSlotWithoutIP = newResult(slicemsg('*', []RedisMessage{
+var singleSlotWithoutIP = NewResult(slicemsg('*', []RedisMessage{
 	slicemsg('*', []RedisMessage{
 		{typ: ':', intlen: 0},
 		{typ: ':', intlen: 0},
@@ -186,7 +188,7 @@ var singleSlotWithoutIP = newResult(slicemsg('*', []RedisMessage{
 	}),
 }), nil)
 
-var shardsResp = newResult(slicemsg(typeArray, []RedisMessage{
+var shardsResp = NewResult(slicemsg(typeArray, []RedisMessage{
 	slicemsg(typeMap, []RedisMessage{
 		strmsg(typeBlobString, "slots"),
 		slicemsg(typeArray, []RedisMessage{
@@ -265,7 +267,7 @@ var shardsResp = newResult(slicemsg(typeArray, []RedisMessage{
 	}),
 }), nil)
 
-var shardsRespTls = newResult(slicemsg(typeArray, []RedisMessage{
+var shardsRespTls = NewResult(slicemsg(typeArray, []RedisMessage{
 	slicemsg(typeMap, []RedisMessage{
 		strmsg(typeBlobString, "slots"),
 		slicemsg(typeArray, []RedisMessage{
@@ -372,7 +374,7 @@ var shardsRespTls = newResult(slicemsg(typeArray, []RedisMessage{
 	}),
 }), nil)
 
-var shardsMultiResp = newResult(slicemsg('*', []RedisMessage{
+var shardsMultiResp = NewResult(slicemsg('*', []RedisMessage{
 	slicemsg(typeMap, []RedisMessage{
 		strmsg(typeBlobString, "slots"),
 		slicemsg(typeArray, []RedisMessage{
@@ -527,7 +529,7 @@ var shardsMultiResp = newResult(slicemsg('*', []RedisMessage{
 	}),
 }), nil)
 
-var singleShardResp2 = newResult(slicemsg('*', []RedisMessage{
+var singleShardResp2 = NewResult(slicemsg('*', []RedisMessage{
 	slicemsg(typeMap, []RedisMessage{
 		strmsg(typeBlobString, "slots"),
 		slicemsg(typeArray, []RedisMessage{
@@ -584,7 +586,7 @@ var singleShardResp2 = newResult(slicemsg('*', []RedisMessage{
 	}),
 }), nil)
 
-var singleShardWithoutIP = newResult(slicemsg(typeArray, []RedisMessage{
+var singleShardWithoutIP = NewResult(slicemsg(typeArray, []RedisMessage{
 	slicemsg(typeMap, []RedisMessage{
 		strmsg(typeBlobString, "slots"),
 		slicemsg(typeArray, []RedisMessage{
@@ -749,7 +751,7 @@ func TestClusterClientInit(t *testing.T) {
 		if _, err := newClusterClient(
 			&ClientOption{InitAddress: []string{":0"}},
 			func(dst string, opt *ClientOption) conn {
-				return &mockConn{DoFn: func(cmd Completed) RedisResult { return newErrResult(v) }}
+				return &mockConn{DoFn: func(cmd Completed) RedisResult { return NewErrorResult(v) }}
 			},
 			newRetryer(defaultRetryDelayFn),
 		); err != v {
@@ -765,7 +767,7 @@ func TestClusterClientInit(t *testing.T) {
 				return &mockConn{
 					DoFn: func(cmd Completed) RedisResult {
 						if atomic.AddInt64(&first, 1) == 1 {
-							return newResult(slicemsg('*', []RedisMessage{}), nil)
+							return NewResult(slicemsg('*', []RedisMessage{}), nil)
 						}
 						return slotsResp
 					},
@@ -785,7 +787,7 @@ func TestClusterClientInit(t *testing.T) {
 				return &mockConn{
 					DoFn: func(cmd Completed) RedisResult {
 						if atomic.AddInt64(&first, 1) == 1 {
-							return newResult(slicemsg('*', []RedisMessage{}), nil)
+							return NewResult(slicemsg('*', []RedisMessage{}), nil)
 						}
 						return shardsResp
 					},
@@ -798,13 +800,93 @@ func TestClusterClientInit(t *testing.T) {
 		}
 	})
 
+	t.Run("Refresh prefers InitAddress only", func(t *testing.T) {
+		var mu sync.Mutex
+		var calls []string
+		behavior := map[string]func() RedisResult{}
+		initAddrs := map[string]struct{}{
+			"127.0.0.1:0": {},
+		}
+		client, err := newClusterClient(
+			&ClientOption{
+				InitAddress: []string{"127.0.0.1:0"},
+				ClusterOption: ClusterOption{
+					PreferInitAddressRefresh: true,
+				},
+			},
+			func(dst string, opt *ClientOption) conn {
+				return &mockConn{
+					AddrFn: func() string { return dst },
+					DoFn: func(cmd Completed) RedisResult {
+						mu.Lock()
+						calls = append(calls, dst)
+						fn := behavior[dst]
+						mu.Unlock()
+						if fn != nil {
+							return fn()
+						}
+						return slotsMultiResp
+					},
+				}
+			},
+			newRetryer(defaultRetryDelayFn),
+		)
+		if err != nil {
+			t.Fatalf("unexpected err %v", err)
+		}
+
+		resetCalls := func() {
+			mu.Lock()
+			defer mu.Unlock()
+			calls = nil
+		}
+		snapshotCalls := func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			return append([]string(nil), calls...)
+		}
+		setBehavior := func(addr string, fn func() RedisResult) {
+			mu.Lock()
+			defer mu.Unlock()
+			behavior[addr] = fn
+		}
+		emptyResp := func() RedisResult {
+			return NewResult(slicemsg('*', []RedisMessage{}), nil)
+		}
+
+		resetCalls()
+		if err := client.refresh(context.Background()); err != nil {
+			t.Fatalf("unexpected err %v", err)
+		}
+		for _, addr := range snapshotCalls() {
+			if _, ok := initAddrs[addr]; !ok {
+				t.Fatalf("unexpected fallback refresh call %v", addr)
+			}
+		}
+
+		setBehavior("127.0.0.1:0", emptyResp)
+		resetCalls()
+		if err := client.refresh(context.Background()); err != nil {
+			t.Fatalf("unexpected err %v", err)
+		}
+		var fallbackCalled bool
+		for _, addr := range snapshotCalls() {
+			if _, ok := initAddrs[addr]; !ok {
+				fallbackCalled = true
+			}
+		}
+		if fallbackCalled {
+			t.Fatalf("unexpected fallback refresh call")
+		}
+	})
+
 	t.Run("Refresh no slots cluster", func(t *testing.T) {
 		if _, err := newClusterClient(
 			&ClientOption{InitAddress: []string{":0"}},
 			func(dst string, opt *ClientOption) conn {
 				return &mockConn{
 					DoFn: func(cmd Completed) RedisResult {
-						return newResult(slicemsg('*', []RedisMessage{}), nil)
+						return NewResult(slicemsg('*', []RedisMessage{}), nil)
 					},
 				}
 			},
@@ -820,7 +902,7 @@ func TestClusterClientInit(t *testing.T) {
 			func(dst string, opt *ClientOption) conn {
 				return &mockConn{
 					DoFn: func(cmd Completed) RedisResult {
-						return newResult(slicemsg('*', []RedisMessage{}), nil)
+						return NewResult(slicemsg('*', []RedisMessage{}), nil)
 					},
 					VersionFn: func() int { return 8 },
 				}
@@ -1146,17 +1228,15 @@ func TestClusterClientInit(t *testing.T) {
 				},
 			},
 			func(dst string, opt *ClientOption) conn {
-				if dst == "127.0.0.1:0" || dst == "127.0.2.1:0" {
-					if opt.ReplicaOnly {
-						t.Fatalf("unexpected replicaOnly option in primary node")
-					}
-					return primaryNodeConn
-				} else {
-					if !opt.ReplicaOnly {
-						t.Fatalf("unexpected replicaOnly option in replica node")
-					}
-					return replicaNodeConn
+				// Every node, primaries included, is dialed with READONLY so a primary demoted by a failover can serve
+				// replica reads over its reused conn instead of returning MOVED.
+				if !opt.ReplicaOnly {
+					t.Fatalf("unexpected missing replicaOnly option in node %s", dst)
 				}
+				if dst == "127.0.0.1:0" || dst == "127.0.2.1:0" {
+					return primaryNodeConn
+				}
+				return replicaNodeConn
 			},
 			newRetryer(defaultRetryDelayFn),
 		)
@@ -1647,12 +1727,12 @@ func TestClusterClient(t *testing.T) {
 			return RedisResult{}
 		},
 		DoStreamFn: func(cmd Completed) RedisResultStream {
-			return RedisResultStream{e: errors.New(cmd.Commands()[1])}
+			return NewErrorResultStream(errors.New(cmd.Commands()[1]))
 		},
 		DoMultiFn: func(multi ...Completed) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
@@ -1662,21 +1742,21 @@ func TestClusterClient(t *testing.T) {
 		DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
 		DoOverride: map[string]func(cmd Completed) RedisResult{
 			"GET Do": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "Do"), nil)
+				return NewResult(strmsg('+', "Do"), nil)
 			},
 			"INFO": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "Info"), nil)
+				return NewResult(strmsg('+', "Info"), nil)
 			},
 		},
 		DoCacheOverride: map[string]func(cmd Cacheable, ttl time.Duration) RedisResult{
 			"GET DoCache": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "DoCache"), nil)
+				return NewResult(strmsg('+', "DoCache"), nil)
 			},
 		},
 	}
@@ -1895,6 +1975,24 @@ func TestClusterClient(t *testing.T) {
 		}
 	})
 
+	t.Run("Dedicated Do clears UnblockOnCancel", func(t *testing.T) {
+		w := &mockWire{
+			DoFn: func(cmd Completed) RedisResult {
+				if cmd.IsUnblockOnCancel() || !cmd.IsBlock() {
+					t.Fatalf("unexpected command flags %v", cmd)
+				}
+				return NewResult(strmsg('+', "Delegate"), nil)
+			},
+		}
+		m.AcquireFn = func() wire { return w }
+		m.StoreFn = func(ww wire) {}
+		if err := client.Dedicated(func(c DedicatedClient) error {
+			return c.Do(context.Background(), c.B().Blpop().Key("a").Timeout(0).Build().UnblockOnCancel()).Error()
+		}); err != nil {
+			t.Fatalf("unexpected err %v", err)
+		}
+	})
+
 	t.Run("Dedicated Err, but no retry", func(t *testing.T) {
 		v := errors.New("fn err")
 		if err := client.Dedicated(func(client DedicatedClient) error {
@@ -1927,9 +2025,9 @@ func TestClusterClient(t *testing.T) {
 			return &mockWire{
 				DoMultiFn: func(multi ...Completed) *redisresults {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{strmsg('+', "a")}), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{strmsg('+', "a")}), nil),
 					}}
 				},
 			}
@@ -1990,23 +2088,23 @@ func TestClusterClient(t *testing.T) {
 		closed := false
 		w := &mockWire{
 			DoFn: func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "Delegate"), nil)
+				return NewResult(strmsg('+', "Delegate"), nil)
 			},
 			DoMultiFn: func(cmd ...Completed) *redisresults {
 				if len(cmd) == 4 {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{
 							strmsg('+', "Delegate0"),
 							strmsg('+', "Delegate1"),
 						}), nil),
 					}}
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "Delegate0"), nil),
-					newResult(strmsg('+', "Delegate1"), nil),
+					NewResult(strmsg('+', "Delegate0"), nil),
+					NewResult(strmsg('+', "Delegate1"), nil),
 				}}
 			},
 			ReceiveFn: func(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) error {
@@ -2098,23 +2196,23 @@ func TestClusterClient(t *testing.T) {
 		closed := false
 		w := &mockWire{
 			DoFn: func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "Delegate"), nil)
+				return NewResult(strmsg('+', "Delegate"), nil)
 			},
 			DoMultiFn: func(cmd ...Completed) *redisresults {
 				if len(cmd) == 4 {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{
 							strmsg('+', "Delegate0"),
 							strmsg('+', "Delegate1"),
 						}), nil),
 					}}
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "Delegate0"), nil),
-					newResult(strmsg('+', "Delegate1"), nil),
+					NewResult(strmsg('+', "Delegate0"), nil),
+					NewResult(strmsg('+', "Delegate1"), nil),
 				}}
 			},
 			ReceiveFn: func(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) error {
@@ -2312,40 +2410,40 @@ func TestClusterClient_SendToOnlyPrimaryNodes(t *testing.T) {
 				return slotsMultiResp
 			},
 			"GET Do": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET Do"), nil)
+				return NewResult(strmsg('+', "GET Do"), nil)
 			},
 			"GET K1{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K1{a}"), nil)
+				return NewResult(strmsg('+', "GET K1{a}"), nil)
 			},
 			"GET K2{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K2{a}"), nil)
+				return NewResult(strmsg('+', "GET K2{a}"), nil)
 			},
 			"INFO": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "INFO"), nil)
+				return NewResult(strmsg('+', "INFO"), nil)
 			},
 		},
 		DoMultiFn: func(multi ...Completed) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
 		DoCacheOverride: map[string]func(cmd Cacheable, ttl time.Duration) RedisResult{
 			"GET DoCache": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET DoCache"), nil)
+				return NewResult(strmsg('+', "GET DoCache"), nil)
 			},
 			"GET K1{a}": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET K1{a}"), nil)
+				return NewResult(strmsg('+', "GET K1{a}"), nil)
 			},
 			"GET K2{a}": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET K2{a}"), nil)
+				return NewResult(strmsg('+', "GET K2{a}"), nil)
 			},
 		},
 		DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
@@ -2527,9 +2625,9 @@ func TestClusterClient_SendToOnlyPrimaryNodes(t *testing.T) {
 			return &mockWire{
 				DoMultiFn: func(multi ...Completed) *redisresults {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{strmsg('+', "a")}), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{strmsg('+', "a")}), nil),
 					}}
 				},
 			}
@@ -2590,23 +2688,23 @@ func TestClusterClient_SendToOnlyPrimaryNodes(t *testing.T) {
 		closed := false
 		w := &mockWire{
 			DoFn: func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "Delegate"), nil)
+				return NewResult(strmsg('+', "Delegate"), nil)
 			},
 			DoMultiFn: func(cmd ...Completed) *redisresults {
 				if len(cmd) == 4 {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{
 							strmsg('+', "Delegate0"),
 							strmsg('+', "Delegate1"),
 						}), nil),
 					}}
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "Delegate0"), nil),
-					newResult(strmsg('+', "Delegate1"), nil),
+					NewResult(strmsg('+', "Delegate0"), nil),
+					NewResult(strmsg('+', "Delegate1"), nil),
 				}}
 			},
 			ReceiveFn: func(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) error {
@@ -2698,23 +2796,23 @@ func TestClusterClient_SendToOnlyPrimaryNodes(t *testing.T) {
 		closed := false
 		w := &mockWire{
 			DoFn: func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "Delegate"), nil)
+				return NewResult(strmsg('+', "Delegate"), nil)
 			},
 			DoMultiFn: func(cmd ...Completed) *redisresults {
 				if len(cmd) == 4 {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{
 							strmsg('+', "Delegate0"),
 							strmsg('+', "Delegate1"),
 						}), nil),
 					}}
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "Delegate0"), nil),
-					newResult(strmsg('+', "Delegate1"), nil),
+					NewResult(strmsg('+', "Delegate0"), nil),
+					NewResult(strmsg('+', "Delegate1"), nil),
 				}}
 			},
 			ReceiveFn: func(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) error {
@@ -2811,10 +2909,10 @@ func TestClusterClient_SendToOnlyReplicaNodes(t *testing.T) {
 				return slotsMultiResp
 			},
 			"INFO": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "INFO"), nil)
+				return NewResult(strmsg('+', "INFO"), nil)
 			},
 			"GET K1{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K1{a}"), nil)
+				return NewResult(strmsg('+', "GET K1{a}"), nil)
 			},
 		},
 	}
@@ -2822,31 +2920,31 @@ func TestClusterClient_SendToOnlyReplicaNodes(t *testing.T) {
 		DoMultiFn: func(multi ...Completed) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
 		DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
 		DoOverride: map[string]func(cmd Completed) RedisResult{
 			"GET Do": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET Do"), nil)
+				return NewResult(strmsg('+', "GET Do"), nil)
 			},
 			"GET K1{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K1{a}"), nil)
+				return NewResult(strmsg('+', "GET K1{a}"), nil)
 			},
 			"GET K2{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K2{a}"), nil)
+				return NewResult(strmsg('+', "GET K2{a}"), nil)
 			},
 		},
 		DoCacheOverride: map[string]func(cmd Cacheable, ttl time.Duration) RedisResult{
 			"GET DoCache": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET DoCache"), nil)
+				return NewResult(strmsg('+', "GET DoCache"), nil)
 			},
 		},
 	}
@@ -3016,9 +3114,9 @@ func TestClusterClient_SendToOnlyReplicaNodes(t *testing.T) {
 			return &mockWire{
 				DoMultiFn: func(multi ...Completed) *redisresults {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{strmsg('+', "a")}), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{strmsg('+', "a")}), nil),
 					}}
 				},
 			}
@@ -3082,23 +3180,23 @@ func TestClusterClient_SendToOnlyReplicaNodes(t *testing.T) {
 		closed := false
 		w := &mockWire{
 			DoFn: func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "Delegate"), nil)
+				return NewResult(strmsg('+', "Delegate"), nil)
 			},
 			DoMultiFn: func(cmd ...Completed) *redisresults {
 				if len(cmd) == 4 {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{
 							strmsg('+', "Delegate0"),
 							strmsg('+', "Delegate1"),
 						}), nil),
 					}}
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "Delegate0"), nil),
-					newResult(strmsg('+', "Delegate1"), nil),
+					NewResult(strmsg('+', "Delegate0"), nil),
+					NewResult(strmsg('+', "Delegate1"), nil),
 				}}
 			},
 			ReceiveFn: func(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) error {
@@ -3190,23 +3288,23 @@ func TestClusterClient_SendToOnlyReplicaNodes(t *testing.T) {
 		closed := false
 		w := &mockWire{
 			DoFn: func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "Delegate"), nil)
+				return NewResult(strmsg('+', "Delegate"), nil)
 			},
 			DoMultiFn: func(cmd ...Completed) *redisresults {
 				if len(cmd) == 4 {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{
 							strmsg('+', "Delegate0"),
 							strmsg('+', "Delegate1"),
 						}), nil),
 					}}
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "Delegate0"), nil),
-					newResult(strmsg('+', "Delegate1"), nil),
+					NewResult(strmsg('+', "Delegate0"), nil),
+					NewResult(strmsg('+', "Delegate1"), nil),
 				}}
 			},
 			ReceiveFn: func(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) error {
@@ -3303,32 +3401,32 @@ func TestClusterClient_SendReadOperationToReplicaNodesWriteOperationToPrimaryNod
 				return slotsMultiResp
 			},
 			"INFO": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "INFO"), nil)
+				return NewResult(strmsg('+', "INFO"), nil)
 			},
 			"SET Do V": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "SET Do V"), nil)
+				return NewResult(strmsg('+', "SET Do V"), nil)
 			},
 			"SET K2{a} V2{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "SET K2{a} V2{a}"), nil)
+				return NewResult(strmsg('+', "SET K2{a} V2{a}"), nil)
 			},
 		},
 		DoMultiFn: func(multi ...Completed) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
 				if strings.HasPrefix(strings.Join(cmd.Commands(), " "), "SET K1") {
-					resps[i] = newResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
+					resps[i] = NewResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
 					continue
 				}
 				if strings.HasPrefix(strings.Join(cmd.Commands(), " "), "SET K2") {
-					resps[i] = newResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
+					resps[i] = NewResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
 					continue
 				}
 				if strings.HasPrefix(strings.Join(cmd.Commands(), " "), "MULTI") {
-					resps[i] = newResult(strmsg('+', "MULTI"), nil)
+					resps[i] = NewResult(strmsg('+', "MULTI"), nil)
 					continue
 				}
 				if strings.HasPrefix(strings.Join(cmd.Commands(), " "), "EXEC") {
-					resps[i] = newResult(strmsg('+', "EXEC"), nil)
+					resps[i] = NewResult(strmsg('+', "EXEC"), nil)
 					continue
 				}
 
@@ -3342,20 +3440,20 @@ func TestClusterClient_SendReadOperationToReplicaNodesWriteOperationToPrimaryNod
 	replicaNodeConn := &mockConn{
 		DoOverride: map[string]func(cmd Completed) RedisResult{
 			"GET Do": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET Do"), nil)
+				return NewResult(strmsg('+', "GET Do"), nil)
 			},
 			"GET K1{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K1{a}"), nil)
+				return NewResult(strmsg('+', "GET K1{a}"), nil)
 			},
 			"GET K2{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K2{a}"), nil)
+				return NewResult(strmsg('+', "GET K2{a}"), nil)
 			},
 		},
 		DoMultiFn: func(multi ...Completed) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
 				if strings.HasPrefix(strings.Join(cmd.Commands(), " "), "GET K1") {
-					resps[i] = newResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
+					resps[i] = NewResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
 					continue
 				}
 
@@ -3367,20 +3465,20 @@ func TestClusterClient_SendReadOperationToReplicaNodesWriteOperationToPrimaryNod
 		},
 		DoCacheOverride: map[string]func(cmd Cacheable, ttl time.Duration) RedisResult{
 			"GET DoCache": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET DoCache"), nil)
+				return NewResult(strmsg('+', "GET DoCache"), nil)
 			},
 			"GET K1{a}": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET K1{a}"), nil)
+				return NewResult(strmsg('+', "GET K1{a}"), nil)
 			},
 			"GET K2{a}": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET K2{a}"), nil)
+				return NewResult(strmsg('+', "GET K2{a}"), nil)
 			},
 		},
 		DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
 				if strings.HasPrefix(strings.Join(cmd.Cmd.Commands(), " "), "GET K1") {
-					resps[i] = newResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
+					resps[i] = NewResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
 					continue
 				}
 
@@ -3606,9 +3704,9 @@ func TestClusterClient_SendReadOperationToReplicaNodesWriteOperationToPrimaryNod
 			return &mockWire{
 				DoMultiFn: func(multi ...Completed) *redisresults {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{strmsg('+', "a")}), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{strmsg('+', "a")}), nil),
 					}}
 				},
 			}
@@ -3672,23 +3770,23 @@ func TestClusterClient_SendReadOperationToReplicaNodesWriteOperationToPrimaryNod
 		closed := false
 		w := &mockWire{
 			DoFn: func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "Delegate"), nil)
+				return NewResult(strmsg('+', "Delegate"), nil)
 			},
 			DoMultiFn: func(cmd ...Completed) *redisresults {
 				if len(cmd) == 4 {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{
 							strmsg('+', "Delegate0"),
 							strmsg('+', "Delegate1"),
 						}), nil),
 					}}
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "Delegate0"), nil),
-					newResult(strmsg('+', "Delegate1"), nil),
+					NewResult(strmsg('+', "Delegate0"), nil),
+					NewResult(strmsg('+', "Delegate1"), nil),
 				}}
 			},
 			ReceiveFn: func(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) error {
@@ -3780,23 +3878,23 @@ func TestClusterClient_SendReadOperationToReplicaNodesWriteOperationToPrimaryNod
 		closed := false
 		w := &mockWire{
 			DoFn: func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "Delegate"), nil)
+				return NewResult(strmsg('+', "Delegate"), nil)
 			},
 			DoMultiFn: func(cmd ...Completed) *redisresults {
 				if len(cmd) == 4 {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{
 							strmsg('+', "Delegate0"),
 							strmsg('+', "Delegate1"),
 						}), nil),
 					}}
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "Delegate0"), nil),
-					newResult(strmsg('+', "Delegate1"), nil),
+					NewResult(strmsg('+', "Delegate0"), nil),
+					NewResult(strmsg('+', "Delegate1"), nil),
 				}}
 			},
 			ReceiveFn: func(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) error {
@@ -3893,18 +3991,18 @@ func TestClusterClient_SendPrimaryNodeOnlyButOneSlotAssigned(t *testing.T) {
 				return singleSlotResp
 			},
 			"INFO": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "INFO"), nil)
+				return NewResult(strmsg('+', "INFO"), nil)
 			},
 		},
 		DoMultiFn: func(multi ...Completed) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
 				if strings.HasPrefix(strings.Join(cmd.Commands(), " "), "MULTI") {
-					resps[i] = newResult(strmsg('+', "MULTI"), nil)
+					resps[i] = NewResult(strmsg('+', "MULTI"), nil)
 					continue
 				}
 				if strings.HasPrefix(strings.Join(cmd.Commands(), " "), "EXEC") {
-					resps[i] = newResult(strmsg('+', "EXEC"), nil)
+					resps[i] = NewResult(strmsg('+', "EXEC"), nil)
 					continue
 				}
 
@@ -3960,15 +4058,15 @@ func TestClusterClientErr(t *testing.T) {
 					atomic.AddInt64(&count, 1)
 					return slotsResp
 				}
-				return newErrResult(v)
+				return NewErrorResult(v)
 			},
 			DoStreamFn: func(cmd Completed) RedisResultStream {
-				return RedisResultStream{e: v}
+				return NewErrorResultStream(v)
 			},
 			DoMultiFn: func(multi ...Completed) *redisresults {
 				res := make([]RedisResult, len(multi))
 				for i := range res {
-					res[i] = newErrResult(v)
+					res[i] = NewErrorResult(v)
 				}
 				return &redisresults{s: res}
 			},
@@ -3976,12 +4074,12 @@ func TestClusterClientErr(t *testing.T) {
 				return MultiRedisResultStream{e: v}
 			},
 			DoCacheFn: func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newErrResult(v)
+				return NewErrorResult(v)
 			},
 			DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
 				res := make([]RedisResult, len(multi))
 				for i := range res {
-					res[i] = newErrResult(v)
+					res[i] = NewErrorResult(v)
 				}
 				return &redisresults{s: res}
 			},
@@ -4031,7 +4129,7 @@ func TestClusterClientErr(t *testing.T) {
 				if atomic.AddInt64(&first, 1) == 1 {
 					return singleSlotResp
 				}
-				return newErrResult(v)
+				return NewErrorResult(v)
 			},
 			ReceiveFn: func(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) error {
 				return v
@@ -4175,9 +4273,9 @@ func TestClusterClientErr(t *testing.T) {
 						return slotsMultiResp
 					}
 					if atomic.AddInt64(&count, 1) <= 3 {
-						return newResult(strmsg('-', "MOVED 0 :0"), nil)
+						return NewResult(strmsg('-', "MOVED 0 :0"), nil)
 					}
-					return newResult(strmsg('+', "b"), nil)
+					return NewResult(strmsg('+', "b"), nil)
 				}}
 			},
 			newRetryer(defaultRetryDelayFn),
@@ -4203,9 +4301,9 @@ func TestClusterClientErr(t *testing.T) {
 						return slotsMultiResp
 					}
 					if atomic.AddInt64(&count, 1) <= 3 {
-						return newResult(strmsg('-', "MOVED 0 :1"), nil)
+						return NewResult(strmsg('-', "MOVED 0 :1"), nil)
 					}
-					return newResult(strmsg('+', "b"), nil)
+					return NewResult(strmsg('+', "b"), nil)
 				}}
 			},
 			newRetryer(defaultRetryDelayFn),
@@ -4231,10 +4329,10 @@ func TestClusterClientErr(t *testing.T) {
 
 						if strings.Contains(dst, ":0") {
 							atomic.AddInt64(&count, 1)
-							return newResult(strmsg('-', "MOVED 0 :2"), nil)
+							return NewResult(strmsg('-', "MOVED 0 :2"), nil)
 						}
 
-						return newResult(strmsg('+', "b"), nil)
+						return NewResult(strmsg('+', "b"), nil)
 					},
 				}
 			},
@@ -4266,12 +4364,12 @@ func TestClusterClientErr(t *testing.T) {
 					ret := make([]RedisResult, len(multi))
 					if atomic.AddInt64(&count, 1) <= 3 {
 						for i := range ret {
-							ret[i] = newResult(strmsg('-', "MOVED 0 :1"), nil)
+							ret[i] = NewResult(strmsg('-', "MOVED 0 :1"), nil)
 						}
 						return &redisresults{s: ret}
 					}
 					for i := range ret {
-						ret[i] = newResult(strmsg('+', multi[i].Commands()[1]), nil)
+						ret[i] = NewResult(strmsg('+', multi[i].Commands()[1]), nil)
 					}
 					return &redisresults{s: ret}
 				}}
@@ -4301,13 +4399,13 @@ func TestClusterClientErr(t *testing.T) {
 						if strings.Contains(dst, ":0") {
 							atomic.AddInt64(&count, 1)
 							for i := range ret {
-								ret[i] = newResult(strmsg('-', "MOVED 0 :2"), nil)
+								ret[i] = NewResult(strmsg('-', "MOVED 0 :2"), nil)
 							}
 							return &redisresults{s: ret}
 						}
 
 						for i := range ret {
-							ret[i] = newResult(strmsg('+', multi[i].Commands()[1]), nil)
+							ret[i] = NewResult(strmsg('+', multi[i].Commands()[1]), nil)
 						}
 						return &redisresults{s: ret}
 					},
@@ -4341,31 +4439,31 @@ func TestClusterClientErr(t *testing.T) {
 					switch atomic.AddInt64(&count, 1) {
 					case 1:
 						return &redisresults{s: []RedisResult{
-							newResult(strmsg('+', "1"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(strmsg('-', "MOVED 0 :1"), nil),
-							newResult(strmsg('-', "EXECABORT"), nil),
-							newResult(strmsg('+', "4"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('-', "MOVED 0 :1"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(strmsg('-', "EXECABORT"), nil),
-							newResult(strmsg('+', "7"), nil),
+							NewResult(strmsg('+', "1"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(strmsg('-', "MOVED 0 :1"), nil),
+							NewResult(strmsg('-', "EXECABORT"), nil),
+							NewResult(strmsg('+', "4"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('-', "MOVED 0 :1"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(strmsg('-', "EXECABORT"), nil),
+							NewResult(strmsg('+', "7"), nil),
 						}}
 					case 2:
 						return &redisresults{s: []RedisResult{
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(slicemsg('*', []RedisMessage{
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(slicemsg('*', []RedisMessage{
 								strmsg('+', "2"),
 								strmsg('+', "3"),
 							}), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(slicemsg('*', []RedisMessage{
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(slicemsg('*', []RedisMessage{
 								strmsg('+', "5"),
 								strmsg('+', "6"),
 							}), nil),
@@ -4439,33 +4537,33 @@ func TestClusterClientErr(t *testing.T) {
 					switch atomic.AddInt64(&count, 1) {
 					case 1:
 						return &redisresults{s: []RedisResult{
-							newResult(strmsg('+', "1"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(strmsg('-', "ASK 0 :1"), nil),
-							newResult(strmsg('-', "EXECABORT"), nil),
-							newResult(strmsg('+', "4"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('-', "ASK 0 :1"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(strmsg('-', "EXECABORT"), nil),
-							newResult(strmsg('+', "7"), nil),
+							NewResult(strmsg('+', "1"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(strmsg('-', "ASK 0 :1"), nil),
+							NewResult(strmsg('-', "EXECABORT"), nil),
+							NewResult(strmsg('+', "4"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('-', "ASK 0 :1"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(strmsg('-', "EXECABORT"), nil),
+							NewResult(strmsg('+', "7"), nil),
 						}}
 					case 2:
 						return &redisresults{s: []RedisResult{
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(slicemsg('*', []RedisMessage{
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(slicemsg('*', []RedisMessage{
 								strmsg('+', "2"),
 								strmsg('+', "3"),
 							}), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(slicemsg('*', []RedisMessage{
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(slicemsg('*', []RedisMessage{
 								strmsg('+', "5"),
 								strmsg('+', "6"),
 							}), nil),
@@ -4539,29 +4637,29 @@ func TestClusterClientErr(t *testing.T) {
 					switch atomic.AddInt64(&count, 1) {
 					case 1:
 						return &redisresults{s: []RedisResult{
-							newResult(strmsg('-', "MOVED 0 :1"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(slicemsg('*', []RedisMessage{
+							NewResult(strmsg('-', "MOVED 0 :1"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(slicemsg('*', []RedisMessage{
 								strmsg('+', "2"),
 								strmsg('+', "3"),
 							}), nil),
-							newResult(strmsg('-', "MOVED 0 :1"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(slicemsg('*', []RedisMessage{
+							NewResult(strmsg('-', "MOVED 0 :1"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(slicemsg('*', []RedisMessage{
 								strmsg('+', "5"),
 								strmsg('+', "6"),
 							}), nil),
-							newResult(strmsg('-', "MOVED 0 :1"), nil),
+							NewResult(strmsg('-', "MOVED 0 :1"), nil),
 						}}
 					case 2:
 						return &redisresults{s: []RedisResult{
-							newResult(strmsg('+', "1"), nil),
-							newResult(strmsg('+', "4"), nil),
-							newResult(strmsg('+', "7"), nil),
+							NewResult(strmsg('+', "1"), nil),
+							NewResult(strmsg('+', "4"), nil),
+							NewResult(strmsg('+', "7"), nil),
 						}}
 					}
 					return nil
@@ -4632,32 +4730,32 @@ func TestClusterClientErr(t *testing.T) {
 					switch atomic.AddInt64(&count, 1) {
 					case 1:
 						return &redisresults{s: []RedisResult{
-							newResult(strmsg('-', "ASK 0 :1"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(slicemsg('*', []RedisMessage{
+							NewResult(strmsg('-', "ASK 0 :1"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(slicemsg('*', []RedisMessage{
 								strmsg('+', "2"),
 								strmsg('+', "3"),
 							}), nil),
-							newResult(strmsg('-', "ASK 0 :1"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(slicemsg('*', []RedisMessage{
+							NewResult(strmsg('-', "ASK 0 :1"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(slicemsg('*', []RedisMessage{
 								strmsg('+', "5"),
 								strmsg('+', "6"),
 							}), nil),
-							newResult(strmsg('-', "ASK 0 :1"), nil),
+							NewResult(strmsg('-', "ASK 0 :1"), nil),
 						}}
 					case 2:
 						return &redisresults{s: []RedisResult{
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "1"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "4"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "7"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "1"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "4"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "7"), nil),
 						}}
 					}
 					return nil
@@ -4728,32 +4826,32 @@ func TestClusterClientErr(t *testing.T) {
 					switch atomic.AddInt64(&count, 1) {
 					case 1:
 						return &redisresults{s: []RedisResult{
-							newResult(strmsg('+', "1"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('-', "MOVED 0 :1"), nil),
-							newResult(strmsg('-', "MOVED 0 :1"), nil),
-							newResult(strmsg('-', "EXECABORT"), nil),
-							newResult(strmsg('-', "MOVED 0 :1"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('-', "MOVED 0 :1"), nil),
-							newResult(strmsg('-', "MOVED 0 :1"), nil),
-							newResult(strmsg('-', "EXECABORT"), nil),
-							newResult(strmsg('+', "7"), nil),
+							NewResult(strmsg('+', "1"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('-', "MOVED 0 :1"), nil),
+							NewResult(strmsg('-', "MOVED 0 :1"), nil),
+							NewResult(strmsg('-', "EXECABORT"), nil),
+							NewResult(strmsg('-', "MOVED 0 :1"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('-', "MOVED 0 :1"), nil),
+							NewResult(strmsg('-', "MOVED 0 :1"), nil),
+							NewResult(strmsg('-', "EXECABORT"), nil),
+							NewResult(strmsg('+', "7"), nil),
 						}}
 					case 2:
 						return &redisresults{s: []RedisResult{
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(slicemsg('*', []RedisMessage{
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(slicemsg('*', []RedisMessage{
 								strmsg('+', "2"),
 								strmsg('+', "3"),
 							}), nil),
-							newResult(strmsg('+', "4"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(slicemsg('*', []RedisMessage{
+							NewResult(strmsg('+', "4"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(slicemsg('*', []RedisMessage{
 								strmsg('+', "5"),
 								strmsg('+', "6"),
 							}), nil),
@@ -4827,35 +4925,35 @@ func TestClusterClientErr(t *testing.T) {
 					switch atomic.AddInt64(&count, 1) {
 					case 1:
 						return &redisresults{s: []RedisResult{
-							newResult(strmsg('+', "1"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('-', "ASK 0 :1"), nil),
-							newResult(strmsg('-', "ASK 0 :1"), nil),
-							newResult(strmsg('-', "EXECABORT"), nil),
-							newResult(strmsg('-', "ASK 0 :1"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('-', "ASK 0 :1"), nil),
-							newResult(strmsg('-', "ASK 0 :1"), nil),
-							newResult(strmsg('-', "EXECABORT"), nil),
-							newResult(strmsg('+', "7"), nil),
+							NewResult(strmsg('+', "1"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('-', "ASK 0 :1"), nil),
+							NewResult(strmsg('-', "ASK 0 :1"), nil),
+							NewResult(strmsg('-', "EXECABORT"), nil),
+							NewResult(strmsg('-', "ASK 0 :1"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('-', "ASK 0 :1"), nil),
+							NewResult(strmsg('-', "ASK 0 :1"), nil),
+							NewResult(strmsg('-', "EXECABORT"), nil),
+							NewResult(strmsg('+', "7"), nil),
 						}}
 					case 2:
 						return &redisresults{s: []RedisResult{
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(slicemsg('*', []RedisMessage{
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(slicemsg('*', []RedisMessage{
 								strmsg('+', "2"),
 								strmsg('+', "3"),
 							}), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "4"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(strmsg('+', "QUEUED"), nil),
-							newResult(slicemsg('*', []RedisMessage{
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "4"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(strmsg('+', "QUEUED"), nil),
+							NewResult(slicemsg('*', []RedisMessage{
 								strmsg('+', "5"),
 								strmsg('+', "6"),
 							}), nil),
@@ -4929,17 +5027,17 @@ func TestClusterClientErr(t *testing.T) {
 					switch atomic.AddInt64(&count, 1) {
 					case 1:
 						return &redisresults{s: []RedisResult{
-							newResult(strmsg('+', "1"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('-', "ERR Command not allowed inside a transaction"), nil),
-							newResult(strmsg('-', "MOVED 0 :1"), nil),
-							newResult(strmsg('-', "MOVED 0 :1"), nil),
-							newResult(strmsg('-', "EXECABORT"), nil),
-							newResult(strmsg('-', "MOVED 0 :1"), nil),
+							NewResult(strmsg('+', "1"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('-', "ERR Command not allowed inside a transaction"), nil),
+							NewResult(strmsg('-', "MOVED 0 :1"), nil),
+							NewResult(strmsg('-', "MOVED 0 :1"), nil),
+							NewResult(strmsg('-', "EXECABORT"), nil),
+							NewResult(strmsg('-', "MOVED 0 :1"), nil),
 						}}
 					case 2:
 						return &redisresults{s: []RedisResult{
-							newResult(strmsg('+', "4"), nil),
+							NewResult(strmsg('+', "4"), nil),
 						}}
 					}
 					return nil
@@ -4994,17 +5092,17 @@ func TestClusterClientErr(t *testing.T) {
 					switch atomic.AddInt64(&count, 1) {
 					case 1:
 						return &redisresults{s: []RedisResult{
-							newResult(strmsg('+', "1"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('-', "MOVED 0 :1"), nil),
-							newResult(strmsg('-', "ERR Command not allowed inside a transaction"), nil),
-							newResult(strmsg('-', "MOVED 0 :1"), nil),
-							newResult(strmsg('-', "EXECABORT"), nil),
-							newResult(strmsg('-', "MOVED 0 :1"), nil),
+							NewResult(strmsg('+', "1"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('-', "MOVED 0 :1"), nil),
+							NewResult(strmsg('-', "ERR Command not allowed inside a transaction"), nil),
+							NewResult(strmsg('-', "MOVED 0 :1"), nil),
+							NewResult(strmsg('-', "EXECABORT"), nil),
+							NewResult(strmsg('-', "MOVED 0 :1"), nil),
 						}}
 					case 2:
 						return &redisresults{s: []RedisResult{
-							newResult(strmsg('+', "4"), nil),
+							NewResult(strmsg('+', "4"), nil),
 						}}
 					}
 					return nil
@@ -5059,11 +5157,11 @@ func TestClusterClientErr(t *testing.T) {
 					switch atomic.AddInt64(&count, 1) {
 					case 1:
 						return &redisresults{s: []RedisResult{
-							newResult(strmsg('+', "1"), nil),
-							newResult(strmsg('+', "OK"), nil),
-							newResult(strmsg('-', "MOVED 0 :1"), nil),
-							newResult(strmsg('-', "ERR Command not allowed inside a transaction"), nil),
-							newResult(strmsg('-', "MOVED 0 :1"), nil),
+							NewResult(strmsg('+', "1"), nil),
+							NewResult(strmsg('+', "OK"), nil),
+							NewResult(strmsg('-', "MOVED 0 :1"), nil),
+							NewResult(strmsg('-', "ERR Command not allowed inside a transaction"), nil),
+							NewResult(strmsg('-', "MOVED 0 :1"), nil),
 						}}
 					}
 					return nil
@@ -5110,12 +5208,12 @@ func TestClusterClientErr(t *testing.T) {
 					ret := make([]RedisResult, len(multi))
 					if atomic.AddInt64(&count, 1) <= 3 {
 						for i := range ret {
-							ret[i] = newResult(strmsg('-', "MOVED 0 :1"), nil)
+							ret[i] = NewResult(strmsg('-', "MOVED 0 :1"), nil)
 						}
 						return &redisresults{s: ret}
 					}
 					for i := range ret {
-						ret[i] = newResult(strmsg('+', multi[i].Commands()[1]), nil)
+						ret[i] = NewResult(strmsg('+', multi[i].Commands()[1]), nil)
 					}
 					return &redisresults{s: ret}
 				}}
@@ -5147,12 +5245,12 @@ func TestClusterClientErr(t *testing.T) {
 					ret := make([]RedisResult, len(multi))
 					if atomic.AddInt64(&count, 1) <= 2 {
 						for i := range ret {
-							ret[i] = newResult(strmsg('-', "TRYAGAIN"), nil)
+							ret[i] = NewResult(strmsg('-', "TRYAGAIN"), nil)
 						}
 						return &redisresults{s: ret}
 					}
 					for i := range ret {
-						ret[i] = newResult(strmsg('+', multi[i].Commands()[1]), nil)
+						ret[i] = NewResult(strmsg('+', multi[i].Commands()[1]), nil)
 					}
 					return &redisresults{s: ret}
 				}}
@@ -5184,9 +5282,9 @@ func TestClusterClientErr(t *testing.T) {
 						return slotsMultiResp
 					}
 					if atomic.AddInt64(&count, 1) <= 3 {
-						return newResult(strmsg('-', "MOVED 0 :2"), nil)
+						return NewResult(strmsg('-', "MOVED 0 :2"), nil)
 					}
-					return newResult(strmsg('+', "b"), nil)
+					return NewResult(strmsg('+', "b"), nil)
 				}}
 			},
 			newRetryer(defaultRetryDelayFn),
@@ -5216,12 +5314,12 @@ func TestClusterClientErr(t *testing.T) {
 					ret := make([]RedisResult, len(multi))
 					if atomic.AddInt64(&count, 1) <= 3 {
 						for i := range ret {
-							ret[i] = newResult(strmsg('-', "MOVED 0 :2"), nil)
+							ret[i] = NewResult(strmsg('-', "MOVED 0 :2"), nil)
 						}
 						return &redisresults{s: ret}
 					}
 					for i := range ret {
-						ret[i] = newResult(strmsg('+', multi[i].Commands()[1]), nil)
+						ret[i] = NewResult(strmsg('+', multi[i].Commands()[1]), nil)
 					}
 					return &redisresults{s: ret}
 				}}
@@ -5253,12 +5351,12 @@ func TestClusterClientErr(t *testing.T) {
 					ret := make([]RedisResult, len(multi))
 					if atomic.AddInt64(&count, 1) <= 3 {
 						for i := range ret {
-							ret[i] = newResult(strmsg('-', "MOVED 0 :2"), nil)
+							ret[i] = NewResult(strmsg('-', "MOVED 0 :2"), nil)
 						}
 						return &redisresults{s: ret}
 					}
 					for i := range ret {
-						ret[i] = newResult(strmsg('+', multi[i].Commands()[1]), nil)
+						ret[i] = NewResult(strmsg('+', multi[i].Commands()[1]), nil)
 					}
 					return &redisresults{s: ret}
 				}}
@@ -5293,12 +5391,12 @@ func TestClusterClientErr(t *testing.T) {
 					ret := make([]RedisResult, len(multi))
 					if atomic.AddInt64(&count, 1) <= 2 {
 						for i := range ret {
-							ret[i] = newResult(strmsg('-', "TRYAGAIN"), nil)
+							ret[i] = NewResult(strmsg('-', "TRYAGAIN"), nil)
 						}
 						return &redisresults{s: ret}
 					}
 					for i := range ret {
-						ret[i] = newResult(strmsg('+', multi[i].Commands()[1]), nil)
+						ret[i] = NewResult(strmsg('+', multi[i].Commands()[1]), nil)
 					}
 					return &redisresults{s: ret}
 				}}
@@ -5328,9 +5426,9 @@ func TestClusterClientErr(t *testing.T) {
 					},
 					DoCacheFn: func(cmd Cacheable, ttl time.Duration) RedisResult {
 						if atomic.AddInt64(&count, 1) <= 3 {
-							return newResult(strmsg('-', "MOVED 0 :1"), nil)
+							return NewResult(strmsg('-', "MOVED 0 :1"), nil)
 						}
-						return newResult(strmsg('+', "b"), nil)
+						return NewResult(strmsg('+', "b"), nil)
 					},
 				}
 			},
@@ -5356,10 +5454,10 @@ func TestClusterClientErr(t *testing.T) {
 					DoCacheFn: func(cmd Cacheable, ttl time.Duration) RedisResult {
 						if strings.Contains(dst, ":0") {
 							atomic.AddInt64(&count, 1)
-							return newResult(strmsg('-', "MOVED 0 :2"), nil)
+							return NewResult(strmsg('-', "MOVED 0 :2"), nil)
 						}
 
-						return newResult(strmsg('+', "b"), nil)
+						return NewResult(strmsg('+', "b"), nil)
 					},
 				}
 			},
@@ -5391,12 +5489,12 @@ func TestClusterClientErr(t *testing.T) {
 					ret := make([]RedisResult, len(multi))
 					if atomic.AddInt64(&count, 1) <= 3 {
 						for i := range ret {
-							ret[i] = newResult(strmsg('-', "MOVED 0 :1"), nil)
+							ret[i] = NewResult(strmsg('-', "MOVED 0 :1"), nil)
 						}
 						return &redisresults{s: ret}
 					}
 					for i := range ret {
-						ret[i] = newResult(strmsg('+', multi[i].Cmd.Commands()[1]), nil)
+						ret[i] = NewResult(strmsg('+', multi[i].Cmd.Commands()[1]), nil)
 					}
 					return &redisresults{s: ret}
 				}}
@@ -5426,13 +5524,13 @@ func TestClusterClientErr(t *testing.T) {
 						if strings.Contains(dst, ":0") {
 							atomic.AddInt64(&count, 1)
 							for i := range ret {
-								ret[i] = newResult(strmsg('-', "MOVED 0 :2"), nil)
+								ret[i] = NewResult(strmsg('-', "MOVED 0 :2"), nil)
 							}
 							return &redisresults{s: ret}
 						}
 
 						for i := range ret {
-							ret[i] = newResult(strmsg('+', multi[i].Cmd.Commands()[1]), nil)
+							ret[i] = NewResult(strmsg('+', multi[i].Cmd.Commands()[1]), nil)
 						}
 						return &redisresults{s: ret}
 					},
@@ -5466,12 +5564,12 @@ func TestClusterClientErr(t *testing.T) {
 					ret := make([]RedisResult, len(multi))
 					if atomic.AddInt64(&count, 1) <= 3 {
 						for i := range ret {
-							ret[i] = newResult(strmsg('-', "MOVED 0 :1"), nil)
+							ret[i] = NewResult(strmsg('-', "MOVED 0 :1"), nil)
 						}
 						return &redisresults{s: ret}
 					}
 					for i := range ret {
-						ret[i] = newResult(strmsg('+', multi[i].Cmd.Commands()[1]), nil)
+						ret[i] = NewResult(strmsg('+', multi[i].Cmd.Commands()[1]), nil)
 					}
 					return &redisresults{s: ret}
 				}}
@@ -5502,13 +5600,13 @@ func TestClusterClientErr(t *testing.T) {
 						if strings.Join(cmd.Commands(), " ") == "CLUSTER SLOTS" {
 							return slotsMultiResp
 						}
-						return newResult(strmsg('-', "ASK 0 :1"), nil)
+						return NewResult(strmsg('-', "ASK 0 :1"), nil)
 					},
 					DoMultiFn: func(multi ...Completed) *redisresults {
 						if atomic.AddInt64(&count, 1) <= 3 {
-							return &redisresults{s: []RedisResult{{}, newResult(strmsg('-', "ASK 0 :1"), nil)}}
+							return &redisresults{s: []RedisResult{{}, NewResult(strmsg('-', "ASK 0 :1"), nil)}}
 						}
-						return &redisresults{s: []RedisResult{{}, newResult(strmsg('+', "b"), nil)}}
+						return &redisresults{s: []RedisResult{{}, NewResult(strmsg('+', "b"), nil)}}
 					},
 				}
 			},
@@ -5535,13 +5633,13 @@ func TestClusterClientErr(t *testing.T) {
 						ret := make([]RedisResult, len(multi))
 						if atomic.AddInt64(&count, 1) <= 3 {
 							for i := range ret {
-								ret[i] = newResult(strmsg('-', "ASK 0 :1"), nil)
+								ret[i] = NewResult(strmsg('-', "ASK 0 :1"), nil)
 							}
 							return &redisresults{s: ret}
 						}
 						for i := 0; i < len(multi); i += 2 {
-							ret[i] = newResult(strmsg('+', "OK"), nil)
-							ret[i+1] = newResult(strmsg('+', multi[i+1].Commands()[1]), nil)
+							ret[i] = NewResult(strmsg('+', "OK"), nil)
+							ret[i+1] = NewResult(strmsg('+', multi[i+1].Commands()[1]), nil)
 						}
 						return &redisresults{s: ret}
 					},
@@ -5570,13 +5668,13 @@ func TestClusterClientErr(t *testing.T) {
 						ret := make([]RedisResult, len(multi))
 						if atomic.AddInt64(&count, 1) <= 3 {
 							for i := range ret {
-								ret[i] = newResult(strmsg('-', "ASK 0 :1"), nil)
+								ret[i] = NewResult(strmsg('-', "ASK 0 :1"), nil)
 							}
 							return &redisresults{s: ret}
 						}
 						for i := 0; i < len(multi); i += 2 {
-							ret[i] = newResult(strmsg('+', "OK"), nil)
-							ret[i+1] = newResult(strmsg('+', multi[i+1].Commands()[1]), nil)
+							ret[i] = NewResult(strmsg('+', "OK"), nil)
+							ret[i+1] = NewResult(strmsg('+', multi[i+1].Commands()[1]), nil)
 						}
 						return &redisresults{s: ret}
 					},
@@ -5608,13 +5706,13 @@ func TestClusterClientErr(t *testing.T) {
 						return slotsMultiResp
 					},
 					DoCacheFn: func(cmd Cacheable, ttl time.Duration) RedisResult {
-						return newResult(strmsg('-', "ASK 0 :1"), nil)
+						return NewResult(strmsg('-', "ASK 0 :1"), nil)
 					},
 					DoMultiFn: func(multi ...Completed) *redisresults {
 						if atomic.AddInt64(&count, 1) <= 3 {
-							return &redisresults{s: []RedisResult{{}, {}, {}, {}, {}, newResult(strmsg('-', "ASK 0 :1"), nil)}}
+							return &redisresults{s: []RedisResult{{}, {}, {}, {}, {}, NewResult(strmsg('-', "ASK 0 :1"), nil)}}
 						}
-						return &redisresults{s: []RedisResult{{}, {}, {}, {}, {}, newResult(slicemsg('*', []RedisMessage{{}, strmsg('+', "b")}), nil)}}
+						return &redisresults{s: []RedisResult{{}, {}, {}, {}, {}, NewResult(slicemsg('*', []RedisMessage{{}, strmsg('+', "b")}), nil)}}
 					},
 				}
 			},
@@ -5638,13 +5736,13 @@ func TestClusterClientErr(t *testing.T) {
 						return slotsMultiResp
 					},
 					DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
-						return &redisresults{s: []RedisResult{newResult(strmsg('-', "ASK 0 :1"), nil)}}
+						return &redisresults{s: []RedisResult{NewResult(strmsg('-', "ASK 0 :1"), nil)}}
 					},
 					DoMultiFn: func(multi ...Completed) *redisresults {
 						if atomic.AddInt64(&count, 1) <= 3 {
-							return &redisresults{s: []RedisResult{{}, {}, {}, {}, {}, newResult(strmsg('-', "ASK 0 :1"), nil)}}
+							return &redisresults{s: []RedisResult{{}, {}, {}, {}, {}, NewResult(strmsg('-', "ASK 0 :1"), nil)}}
 						}
-						return &redisresults{s: []RedisResult{{}, {}, {}, {}, {}, newResult(slicemsg('*', []RedisMessage{{}, strmsg('+', "b")}), nil)}}
+						return &redisresults{s: []RedisResult{{}, {}, {}, {}, {}, NewResult(slicemsg('*', []RedisMessage{{}, strmsg('+', "b")}), nil)}}
 					},
 				}
 			},
@@ -5668,18 +5766,18 @@ func TestClusterClientErr(t *testing.T) {
 						return slotsMultiResp
 					},
 					DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
-						return &redisresults{s: []RedisResult{newResult(strmsg('-', "ASK 0 :1"), nil)}}
+						return &redisresults{s: []RedisResult{NewResult(strmsg('-', "ASK 0 :1"), nil)}}
 					},
 					DoMultiFn: func(multi ...Completed) *redisresults {
 						if atomic.AddInt64(&count, 1) <= 3 {
 							return &redisresults{s: []RedisResult{
-								{}, {}, {}, {}, {}, newResult(strmsg('-', "ASK 0 :1"), nil),
-								{}, {}, {}, {}, {}, newResult(strmsg('-', "ASK 0 :1"), nil),
+								{}, {}, {}, {}, {}, NewResult(strmsg('-', "ASK 0 :1"), nil),
+								{}, {}, {}, {}, {}, NewResult(strmsg('-', "ASK 0 :1"), nil),
 							}}
 						}
 						return &redisresults{s: []RedisResult{
-							{}, {}, {}, {}, {}, newResult(slicemsg('*', []RedisMessage{{}, {}, strmsg('+', multi[4].Commands()[1])}), nil),
-							{}, {}, {}, {}, {}, newResult(slicemsg('*', []RedisMessage{{}, {}, strmsg('+', multi[10].Commands()[1])}), nil),
+							{}, {}, {}, {}, {}, NewResult(slicemsg('*', []RedisMessage{{}, {}, strmsg('+', multi[4].Commands()[1])}), nil),
+							{}, {}, {}, {}, {}, NewResult(slicemsg('*', []RedisMessage{{}, {}, strmsg('+', multi[10].Commands()[1])}), nil),
 						}}
 					},
 				}
@@ -5710,9 +5808,9 @@ func TestClusterClientErr(t *testing.T) {
 						return slotsMultiResp
 					}
 					if atomic.AddInt64(&count, 1) <= 3 {
-						return newResult(strmsg('-', "TRYAGAIN"), nil)
+						return NewResult(strmsg('-', "TRYAGAIN"), nil)
 					}
-					return newResult(strmsg('+', "b"), nil)
+					return NewResult(strmsg('+', "b"), nil)
 				}}
 			},
 			newRetryer(defaultRetryDelayFn),
@@ -5734,10 +5832,10 @@ func TestClusterClientErr(t *testing.T) {
 					return slotsMultiResp
 				}, DoMultiFn: func(multi ...Completed) *redisresults {
 					if atomic.AddInt64(&count, 1) <= 3 {
-						return &redisresults{s: []RedisResult{newResult(strmsg('-', "TRYAGAIN"), nil)}}
+						return &redisresults{s: []RedisResult{NewResult(strmsg('-', "TRYAGAIN"), nil)}}
 					}
 					ret := make([]RedisResult, len(multi))
-					ret[0] = newResult(strmsg('+', "b"), nil)
+					ret[0] = NewResult(strmsg('+', "b"), nil)
 					return &redisresults{s: ret}
 				}}
 			},
@@ -5760,10 +5858,10 @@ func TestClusterClientErr(t *testing.T) {
 					return slotsMultiResp
 				}, DoMultiFn: func(multi ...Completed) *redisresults {
 					if atomic.AddInt64(&count, 1) <= 3 {
-						return &redisresults{s: []RedisResult{newResult(strmsg('-', "TRYAGAIN"), nil)}}
+						return &redisresults{s: []RedisResult{NewResult(strmsg('-', "TRYAGAIN"), nil)}}
 					}
 					ret := make([]RedisResult, len(multi))
-					ret[0] = newResult(strmsg('+', multi[0].Commands()[1]), nil)
+					ret[0] = NewResult(strmsg('+', multi[0].Commands()[1]), nil)
 					return &redisresults{s: ret}
 				}}
 			},
@@ -5794,9 +5892,9 @@ func TestClusterClientErr(t *testing.T) {
 					},
 					DoCacheFn: func(cmd Cacheable, ttl time.Duration) RedisResult {
 						if atomic.AddInt64(&count, 1) <= 3 {
-							return newResult(strmsg('-', "TRYAGAIN"), nil)
+							return NewResult(strmsg('-', "TRYAGAIN"), nil)
 						}
-						return newResult(strmsg('+', "b"), nil)
+						return NewResult(strmsg('+', "b"), nil)
 					},
 				}
 			},
@@ -5819,9 +5917,9 @@ func TestClusterClientErr(t *testing.T) {
 					return slotsMultiResp
 				}, DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
 					if atomic.AddInt64(&count, 1) <= 3 {
-						return &redisresults{s: []RedisResult{newResult(strmsg('-', "TRYAGAIN"), nil)}}
+						return &redisresults{s: []RedisResult{NewResult(strmsg('-', "TRYAGAIN"), nil)}}
 					}
-					return &redisresults{s: []RedisResult{newResult(strmsg('+', "b"), nil)}}
+					return &redisresults{s: []RedisResult{NewResult(strmsg('+', "b"), nil)}}
 				}}
 			},
 			newRetryer(defaultRetryDelayFn),
@@ -5846,9 +5944,9 @@ func TestClusterClientErr(t *testing.T) {
 					return shardsMultiResp
 				}, DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
 					if atomic.AddInt64(&count, 1) <= 3 {
-						return &redisresults{s: []RedisResult{newResult(strmsg('-', "TRYAGAIN"), nil)}}
+						return &redisresults{s: []RedisResult{NewResult(strmsg('-', "TRYAGAIN"), nil)}}
 					}
-					return &redisresults{s: []RedisResult{newResult(strmsg('+', multi[0].Cmd.Commands()[1]), nil)}}
+					return &redisresults{s: []RedisResult{NewResult(strmsg('+', multi[0].Cmd.Commands()[1]), nil)}}
 				}}
 			},
 			newRetryer(defaultRetryDelayFn),
@@ -6014,6 +6112,123 @@ func TestClusterClientReplicaOnly_PickMasterIfNoReplica(t *testing.T) {
 	})
 }
 
+func TestClusterSlotsParsing(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	t.Run("existing fixtures", func(t *testing.T) {
+		for _, test := range []struct {
+			name     string
+			resp     RedisMessage
+			expected map[string]group
+		}{
+			{
+				name: "single shard",
+				resp: slotsResp.val,
+				expected: map[string]group{
+					"127.0.0.1:0": {
+						nodes: nodes{{Addr: "127.0.0.1:0"}, {Addr: "127.0.1.1:1"}},
+						slots: [][2]int64{{0, 16383}},
+					},
+				},
+			},
+			{
+				name: "multi shard",
+				resp: slotsMultiResp.val,
+				expected: map[string]group{
+					"127.0.0.1:0": {
+						nodes: nodes{{Addr: "127.0.0.1:0"}, {Addr: "127.0.1.1:1"}},
+						slots: [][2]int64{{0, 8192}},
+					},
+					"127.0.2.1:0": {
+						nodes: nodes{{Addr: "127.0.2.1:0"}, {Addr: "127.0.3.1:1"}},
+						slots: [][2]int64{{8193, 16383}},
+					},
+				},
+			},
+			{
+				name: "without replicas",
+				resp: slotsMultiRespWithoutReplicas.val,
+				expected: map[string]group{
+					"127.0.0.1:0": {
+						nodes: nodes{{Addr: "127.0.0.1:0"}},
+						slots: [][2]int64{{0, 8192}},
+					},
+					"127.0.1.1:0": {
+						nodes: nodes{{Addr: "127.0.1.1:0"}},
+						slots: [][2]int64{{8193, 16383}},
+					},
+				},
+			},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				result := parseSlots(test.resp, "127.0.0.1:5")
+				if !reflect.DeepEqual(result, test.expected) {
+					t.Fatalf("unexpected result %#v", result)
+				}
+			})
+		}
+	})
+
+	t.Run("skips malformed entries", func(t *testing.T) {
+		resp := slicemsg('*', []RedisMessage{
+			slicemsg('*', []RedisMessage{}),
+			slicemsg('*', []RedisMessage{
+				{typ: ':', intlen: 0},
+				{typ: ':', intlen: 1},
+				slicemsg('*', []RedisMessage{
+					strmsg('+', "127.0.9.1"),
+				}),
+			}),
+			slicemsg('*', []RedisMessage{
+				{typ: ':', intlen: 2},
+				{typ: ':', intlen: 3},
+				slicemsg('*', []RedisMessage{
+					strmsg('+', "127.0.0.1"),
+					{typ: ':', intlen: 0},
+					strmsg('+', ""),
+				}),
+				slicemsg('*', []RedisMessage{
+					strmsg('+', "127.0.1.1"),
+				}),
+				slicemsg('*', []RedisMessage{
+					strmsg('+', "127.0.1.2"),
+					{typ: ':', intlen: 2},
+					strmsg('+', ""),
+				}),
+			}),
+		})
+		expected := map[string]group{
+			"127.0.0.1:0": {
+				nodes: nodes{{Addr: "127.0.0.1:0"}, {Addr: "127.0.1.2:2"}},
+				slots: [][2]int64{{2, 3}},
+			},
+		}
+
+		result := parseSlots(resp, "127.0.0.1:5")
+		if !reflect.DeepEqual(result, expected) {
+			t.Fatalf("unexpected result %#v", result)
+		}
+	})
+
+	t.Run("malformed reply returns no groups", func(t *testing.T) {
+		resp := slicemsg('*', []RedisMessage{
+			slicemsg('*', []RedisMessage{}),
+			slicemsg('*', []RedisMessage{
+				{typ: ':', intlen: 0},
+			}),
+			slicemsg('*', []RedisMessage{
+				{typ: ':', intlen: 0},
+				{typ: ':', intlen: 1},
+				slicemsg('*', []RedisMessage{}),
+			}),
+		})
+
+		result := parseSlots(resp, "127.0.0.1:5")
+		if len(result) != 0 {
+			t.Fatalf("unexpected result %#v", result)
+		}
+	})
+}
+
 func TestClusterShardsParsing(t *testing.T) {
 	defer ShouldNotLeak(SetupLeakDetection())
 	t.Run("master selection", func(t *testing.T) {
@@ -6094,6 +6309,40 @@ func TestConnectToNonAvailableCluster(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestGetClusterSlotsPreferShards(t *testing.T) {
+	for _, tc := range []struct {
+		version      int
+		preferShards bool
+		wantCmd      string
+		wantShards   bool
+	}{
+		{version: 8, preferShards: false, wantCmd: "CLUSTER SHARDS", wantShards: true},  // >= 8 always shards
+		{version: 7, preferShards: false, wantCmd: "CLUSTER SLOTS", wantShards: false},  // default keeps 7.x on slots
+		{version: 7, preferShards: true, wantCmd: "CLUSTER SHARDS", wantShards: true},   // opt-in enables shards on 7
+		{version: 6, preferShards: true, wantCmd: "CLUSTER SLOTS", wantShards: false},   // floor: no shards below 7
+		{version: 5, preferShards: true, wantCmd: "CLUSTER SLOTS", wantShards: false},   // RESP2 fallback stays slots
+	} {
+		t.Run(fmt.Sprintf("v%d_prefer%v", tc.version, tc.preferShards), func(t *testing.T) {
+			var got string
+			c := &mockConn{
+				VersionFn: func() int { return tc.version },
+				AddrFn:    func() string { return "127.0.0.1:0" },
+				DoFn: func(cmd Completed) RedisResult {
+					got = strings.Join(cmd.Commands(), " ")
+					return NewResult(slicemsg('*', []RedisMessage{}), nil)
+				},
+			}
+			res := getClusterSlots(c, 0, tc.preferShards)
+			if got != tc.wantCmd {
+				t.Fatalf("version %d preferShards %v: sent %q, want %q", tc.version, tc.preferShards, got, tc.wantCmd)
+			}
+			if res.useShards != tc.wantShards {
+				t.Fatalf("version %d preferShards %v: useShards %v, want %v", tc.version, tc.preferShards, res.useShards, tc.wantShards)
+			}
+		})
+	}
 }
 
 func TestClusterTopologyRefreshment(t *testing.T) {
@@ -6310,9 +6559,9 @@ func TestClusterClientLoadingRetry(t *testing.T) {
 			}
 			attempts++
 			if attempts == 1 {
-				return newResult(strmsg('-', "LOADING Redis is loading the dataset in memory"), nil)
+				return NewResult(strmsg('-', "LOADING Redis is loading the dataset in memory"), nil)
 			}
-			return newResult(strmsg('+', "OK"), nil)
+			return NewResult(strmsg('+', "OK"), nil)
 		}
 
 		if v, err := client.Do(context.Background(), client.B().Get().Key("test").Build()).ToString(); err != nil || v != "OK" {
@@ -6332,9 +6581,9 @@ func TestClusterClientLoadingRetry(t *testing.T) {
 			}
 			attempts++
 			if attempts == 1 {
-				return newResult(strmsg('-', "ERR some other error"), nil)
+				return NewResult(strmsg('-', "ERR some other error"), nil)
 			}
-			return newResult(strmsg('+', "OK"), nil)
+			return NewResult(strmsg('+', "OK"), nil)
 		}
 
 		if err := client.Do(context.Background(), client.B().Get().Key("test").Build()).Error(); err == nil {
@@ -6351,9 +6600,9 @@ func TestClusterClientLoadingRetry(t *testing.T) {
 		m.DoMultiFn = func(multi ...Completed) *redisresults {
 			attempts++
 			if attempts == 1 {
-				return &redisresults{s: []RedisResult{newResult(strmsg('-', "LOADING Redis is loading the dataset in memory"), nil)}}
+				return &redisresults{s: []RedisResult{NewResult(strmsg('-', "LOADING Redis is loading the dataset in memory"), nil)}}
 			}
-			return &redisresults{s: []RedisResult{newResult(strmsg('+', "OK"), nil)}}
+			return &redisresults{s: []RedisResult{NewResult(strmsg('+', "OK"), nil)}}
 		}
 
 		cmd := client.B().Get().Key("test").Build()
@@ -6372,9 +6621,9 @@ func TestClusterClientLoadingRetry(t *testing.T) {
 		m.DoCacheFn = func(cmd Cacheable, ttl time.Duration) RedisResult {
 			attempts++
 			if attempts == 1 {
-				return newResult(strmsg('-', "LOADING Redis is loading the dataset in memory"), nil)
+				return NewResult(strmsg('-', "LOADING Redis is loading the dataset in memory"), nil)
 			}
-			return newResult(strmsg('+', "OK"), nil)
+			return NewResult(strmsg('+', "OK"), nil)
 		}
 
 		cmd := client.B().Get().Key("test").Cache()
@@ -6389,9 +6638,9 @@ func TestClusterClientLoadingRetry(t *testing.T) {
 		m.DoMultiCacheFn = func(multi ...CacheableTTL) *redisresults {
 			attempts++
 			if attempts == 1 {
-				return &redisresults{s: []RedisResult{newResult(strmsg('-', "LOADING Redis is loading the dataset in memory"), nil)}}
+				return &redisresults{s: []RedisResult{NewResult(strmsg('-', "LOADING Redis is loading the dataset in memory"), nil)}}
 			}
-			return &redisresults{s: []RedisResult{newResult(strmsg('+', "OK"), nil)}}
+			return &redisresults{s: []RedisResult{NewResult(strmsg('+', "OK"), nil)}}
 		}
 
 		cmd := client.B().Get().Key("test").Cache()
@@ -6413,9 +6662,9 @@ func TestClusterClientLoadingRetry(t *testing.T) {
 			}
 			attempts++
 			if attempts == 1 {
-				return newResult(strmsg('-', "LOADING Redis is loading the dataset in memory"), nil)
+				return NewResult(strmsg('-', "LOADING Redis is loading the dataset in memory"), nil)
 			}
-			return newResult(strmsg('+', "OK"), nil)
+			return NewResult(strmsg('+', "OK"), nil)
 		}
 		m.AcquireFn = func() wire { return &mockWire{DoFn: m.DoFn} }
 
@@ -6436,9 +6685,9 @@ func TestClusterClientLoadingRetry(t *testing.T) {
 		m.DoMultiFn = func(multi ...Completed) *redisresults {
 			attempts++
 			if attempts == 1 {
-				return &redisresults{s: []RedisResult{newResult(strmsg('-', "LOADING Redis is loading the dataset in memory"), nil)}}
+				return &redisresults{s: []RedisResult{NewResult(strmsg('-', "LOADING Redis is loading the dataset in memory"), nil)}}
 			}
-			return &redisresults{s: []RedisResult{newResult(strmsg('+', "OK"), nil)}}
+			return &redisresults{s: []RedisResult{NewResult(strmsg('+', "OK"), nil)}}
 		}
 		m.AcquireFn = func() wire { return &mockWire{DoMultiFn: m.DoMultiFn} }
 
@@ -6488,9 +6737,9 @@ func TestClusterClientMovedRetry(t *testing.T) {
 		m.DoMultiFn = func(multi ...Completed) *redisresults {
 			attempts++
 			if attempts == 1 {
-				return &redisresults{s: []RedisResult{newResult(strmsg('-', "MOVED 0 127.0.0.1"), nil)}}
+				return &redisresults{s: []RedisResult{NewResult(strmsg('-', "MOVED 0 127.0.0.1"), nil)}}
 			}
-			return &redisresults{s: []RedisResult{newResult(strmsg('+', "OK"), nil)}}
+			return &redisresults{s: []RedisResult{NewResult(strmsg('+', "OK"), nil)}}
 		}
 
 		cmd := client.B().Set().Key("test").Value(`test`).Build()
@@ -6514,18 +6763,18 @@ func TestClusterClientMovedRetry(t *testing.T) {
 			for i, cmd := range multi {
 				cmdName := cmd.Commands()[0]
 				if cmdName == "MULTI" {
-					results[i] = newResult(strmsg('+', "OK"), nil)
+					results[i] = NewResult(strmsg('+', "OK"), nil)
 				} else if cmdName == "EXEC" {
 					if attempts == 1 {
 						// return MOVED error only for EXEC on first attempt
 						// making sure we do not panic on wslots connection reassignment because EXEC's "slot" is 16384 (InitSlot)
-						results[i] = newResult(strmsg('-', "MOVED 1 127.0.0.1"), nil)
+						results[i] = NewResult(strmsg('-', "MOVED 1 127.0.0.1"), nil)
 					} else {
 						// return a successful transaction result for the retry
-						results[i] = newResult(slicemsg('*', []RedisMessage{strmsg('+', "some_value")}), nil)
+						results[i] = NewResult(slicemsg('*', []RedisMessage{strmsg('+', "some_value")}), nil)
 					}
 				} else {
-					results[i] = newResult(strmsg('+', "QUEUED"), nil)
+					results[i] = NewResult(strmsg('+', "QUEUED"), nil)
 				}
 			}
 			return &redisresults{s: results}
@@ -6558,9 +6807,9 @@ func TestClusterClientMovedRetry(t *testing.T) {
 		m.DoMultiFn = func(multi ...Completed) *redisresults {
 			attempts++
 			if attempts == 1 {
-				return &redisresults{s: []RedisResult{newResult(strmsg('-', "ASK 0 127.0.0.1"), nil)}}
+				return &redisresults{s: []RedisResult{NewResult(strmsg('-', "ASK 0 127.0.0.1"), nil)}}
 			}
-			return &redisresults{s: []RedisResult{newResult(strmsg('+', "OK"), nil), newResult(strmsg('+', "OK"), nil)}}
+			return &redisresults{s: []RedisResult{NewResult(strmsg('+', "OK"), nil), NewResult(strmsg('+', "OK"), nil)}}
 		}
 
 		cmd := client.B().Set().Key("test").Value(`test`).Build()
@@ -6574,6 +6823,71 @@ func TestClusterClientMovedRetry(t *testing.T) {
 	})
 }
 
+func TestClusterClientRedirectWhileClosing(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+
+	for _, redirect := range []string{"MOVED 0 :1", "ASK 0 :1"} {
+		var client *clusterClient
+		m := &mockConn{
+			DoFn: func(cmd Completed) RedisResult {
+				if strings.Join(cmd.Commands(), " ") == "CLUSTER SLOTS" {
+					return slotsMultiResp
+				}
+				client.Close()
+				return NewResult(strmsg('-', redirect), nil)
+			},
+			DoMultiFn: func(multi ...Completed) *redisresults {
+				client.Close()
+				return &redisresults{s: []RedisResult{NewResult(strmsg('-', redirect), nil)}}
+			},
+			DoCacheFn: func(cmd Cacheable, ttl time.Duration) RedisResult {
+				client.Close()
+				return NewResult(strmsg('-', redirect), nil)
+			},
+			DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
+				client.Close()
+				return &redisresults{s: []RedisResult{NewResult(strmsg('-', redirect), nil)}}
+			},
+		}
+		setup := func() {
+			var err error
+			client, err = newClusterClient(
+				&ClientOption{InitAddress: []string{":0"}},
+				func(dst string, opt *ClientOption) conn { return m },
+				newRetryer(defaultRetryDelayFn),
+			)
+			if err != nil {
+				t.Fatalf("unexpected err %v", err)
+			}
+		}
+
+		t.Run("Do "+redirect, func(t *testing.T) {
+			setup()
+			if err := client.Do(context.Background(), client.B().Get().Key("a").Build()).Error(); err != ErrClosing {
+				t.Fatalf("unexpected err %v", err)
+			}
+		})
+		t.Run("DoMulti "+redirect, func(t *testing.T) {
+			setup()
+			if err := client.DoMulti(context.Background(), client.B().Get().Key("a").Build())[0].Error(); err != ErrClosing {
+				t.Fatalf("unexpected err %v", err)
+			}
+		})
+		t.Run("DoCache "+redirect, func(t *testing.T) {
+			setup()
+			if err := client.DoCache(context.Background(), client.B().Get().Key("a").Cache(), 100).Error(); err != ErrClosing {
+				t.Fatalf("unexpected err %v", err)
+			}
+		})
+		t.Run("DoMultiCache "+redirect, func(t *testing.T) {
+			setup()
+			if err := client.DoMultiCache(context.Background(), CT(client.B().Get().Key("a").Cache(), 100))[0].Error(); err != ErrClosing {
+				t.Fatalf("unexpected err %v", err)
+			}
+		})
+	}
+}
+
 func TestClusterClientMaxMovedRedirections(t *testing.T) {
 	defer ShouldNotLeak(SetupLeakDetection())
 
@@ -6584,7 +6898,7 @@ func TestClusterClientMaxMovedRedirections(t *testing.T) {
 					return slotsMultiResp
 				}
 				// Always return MOVED to simulate infinite redirect loop
-				return newResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)
+				return NewResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)
 			},
 		}
 		client, err := newClusterClient(
@@ -6620,7 +6934,7 @@ func TestClusterClientMaxMovedRedirections(t *testing.T) {
 			},
 			DoCacheFn: func(cmd Cacheable, ttl time.Duration) RedisResult {
 				// Always return MOVED to simulate infinite redirect loop
-				return newResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)
+				return NewResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)
 			},
 		}
 		client, err := newClusterClient(
@@ -6656,7 +6970,7 @@ func TestClusterClientMaxMovedRedirections(t *testing.T) {
 			},
 			DoMultiFn: func(multi ...Completed) *redisresults {
 				// Always return MOVED to simulate infinite redirect loop
-				return &redisresults{s: []RedisResult{newResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)}}
+				return &redisresults{s: []RedisResult{NewResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)}}
 			},
 		}
 		client, err := newClusterClient(
@@ -6695,7 +7009,7 @@ func TestClusterClientMaxMovedRedirections(t *testing.T) {
 			},
 			DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
 				// Always return MOVED to simulate infinite redirect loop
-				return &redisresults{s: []RedisResult{newResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)}}
+				return &redisresults{s: []RedisResult{NewResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)}}
 			},
 		}
 		client, err := newClusterClient(
@@ -6734,9 +7048,9 @@ func TestClusterClientMaxMovedRedirections(t *testing.T) {
 				attempts++
 				// Return MOVED twice, then success
 				if attempts <= 2 {
-					return newResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)
+					return NewResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)
 				}
-				return newResult(strmsg('+', "OK"), nil)
+				return NewResult(strmsg('+', "OK"), nil)
 			},
 		}
 		client, err := newClusterClient(
@@ -6773,9 +7087,9 @@ func TestClusterClientMaxMovedRedirections(t *testing.T) {
 				attempts++
 				// Return MOVED 10 times, then success
 				if attempts <= 10 {
-					return newResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)
+					return NewResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)
 				}
-				return newResult(strmsg('+', "OK"), nil)
+				return NewResult(strmsg('+', "OK"), nil)
 			},
 		}
 		client, err := newClusterClient(
@@ -6816,7 +7130,7 @@ func TestClusterClientMaxMovedRedirections(t *testing.T) {
 				movedCount++
 				results := make([]RedisResult, len(multi))
 				for i := range results {
-					results[i] = newResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)
+					results[i] = NewResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)
 				}
 				return &redisresults{s: results}
 			},
@@ -6863,7 +7177,7 @@ func TestClusterClientMaxMovedRedirections(t *testing.T) {
 				// Always return MOVED
 				results := make([]RedisResult, len(multi))
 				for i := range results {
-					results[i] = newResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)
+					results[i] = NewResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)
 				}
 				return &redisresults{s: results}
 			},
@@ -6910,14 +7224,14 @@ func TestClusterClientMaxMovedRedirections(t *testing.T) {
 				if loopCount == 1 {
 					results := make([]RedisResult, len(multi))
 					for i := range results {
-						results[i] = newResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)
+						results[i] = NewResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)
 					}
 					return &redisresults{s: results}
 				}
 				// Second loop: return success
 				results := make([]RedisResult, len(multi))
 				for i := range results {
-					results[i] = newResult(strmsg('+', "OK"), nil)
+					results[i] = NewResult(strmsg('+', "OK"), nil)
 				}
 				return &redisresults{s: results}
 			},
@@ -6962,7 +7276,7 @@ func TestClusterClientMaxMovedRedirections(t *testing.T) {
 				// Always return MOVED
 				results := make([]RedisResult, len(multi))
 				for i := range results {
-					results[i] = newResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)
+					results[i] = NewResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)
 				}
 				return &redisresults{s: results}
 			},
@@ -7004,7 +7318,7 @@ func TestClusterClientMaxMovedRedirections(t *testing.T) {
 					return slotsMultiResp
 				}
 				// Always return MOVED
-				return newResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)
+				return NewResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)
 			},
 		}
 		client, err := newClusterClient(
@@ -7037,13 +7351,13 @@ func TestClusterClientMaxMovedRedirections(t *testing.T) {
 					return slotsMultiResp
 				}
 				// Return ASK error
-				return newResult(strmsg('-', "ASK 0 127.0.0.1:7001"), nil)
+				return NewResult(strmsg('-', "ASK 0 127.0.0.1:7001"), nil)
 			},
 			DoMultiFn: func(multi ...Completed) *redisresults {
 				// Return OK for ASKING, and ASK error for the command to simulate infinite loop
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "OK"), nil),
-					newResult(strmsg('-', "ASK 0 127.0.0.1:7001"), nil),
+					NewResult(strmsg('+', "OK"), nil),
+					NewResult(strmsg('-', "ASK 0 127.0.0.1:7001"), nil),
 				}}
 			},
 		}
@@ -7080,7 +7394,7 @@ func TestClusterClientMaxMovedRedirections(t *testing.T) {
 			},
 			DoCacheFn: func(cmd Cacheable, ttl time.Duration) RedisResult {
 				// Return ASK error
-				return newResult(strmsg('-', "ASK 0 127.0.0.1:7001"), nil)
+				return NewResult(strmsg('-', "ASK 0 127.0.0.1:7001"), nil)
 			},
 			DoMultiFn: func(multi ...Completed) *redisresults {
 				// DoCache with ASK uses askingMultiCache which uses DoMulti
@@ -7094,7 +7408,7 @@ func TestClusterClientMaxMovedRedirections(t *testing.T) {
 
 				return &redisresults{s: []RedisResult{
 					{}, {}, {}, {}, {}, // First 5 results (ignored/checked for errors)
-					newResult(slicemsg('*', execResp), nil), // EXEC result
+					NewResult(slicemsg('*', execResp), nil), // EXEC result
 				}}
 			},
 		}
@@ -7144,8 +7458,8 @@ func TestClusterClientMaxMovedRedirections(t *testing.T) {
 					// We need to return [OK, ASK] for each command pair (ASKING, CMD)
 					results := make([]RedisResult, len(multi))
 					for i := 0; i < len(multi); i += 2 {
-						results[i] = newResult(strmsg('+', "OK"), nil)                     // ASKING
-						results[i+1] = newResult(strmsg('-', "ASK 0 127.0.0.1:7001"), nil) // CMD
+						results[i] = NewResult(strmsg('+', "OK"), nil)                     // ASKING
+						results[i+1] = NewResult(strmsg('-', "ASK 0 127.0.0.1:7001"), nil) // CMD
 					}
 					return &redisresults{s: results}
 				}
@@ -7153,7 +7467,7 @@ func TestClusterClientMaxMovedRedirections(t *testing.T) {
 				// Initial call (no ASKING)
 				results := make([]RedisResult, len(multi))
 				for i := range results {
-					results[i] = newResult(strmsg('-', "ASK 0 127.0.0.1:7001"), nil)
+					results[i] = NewResult(strmsg('-', "ASK 0 127.0.0.1:7001"), nil)
 				}
 				return &redisresults{s: results}
 			},
@@ -7196,7 +7510,7 @@ func TestClusterClientMaxMovedRedirections(t *testing.T) {
 				// Return ASK error
 				results := make([]RedisResult, len(multi))
 				for i := range results {
-					results[i] = newResult(strmsg('-', "ASK 0 127.0.0.1:7001"), nil)
+					results[i] = NewResult(strmsg('-', "ASK 0 127.0.0.1:7001"), nil)
 				}
 				return &redisresults{s: results}
 			},
@@ -7205,18 +7519,18 @@ func TestClusterClientMaxMovedRedirections(t *testing.T) {
 				results := make([]RedisResult, len(multi))
 				for i := 0; i < len(multi); i += 6 {
 					// Fill dummies for first 5
-					results[i] = newResult(strmsg('+', "OK"), nil)
-					results[i+1] = newResult(strmsg('+', "OK"), nil)
-					results[i+2] = newResult(strmsg('+', "OK"), nil)
-					results[i+3] = newResult(strmsg('+', "OK"), nil)
-					results[i+4] = newResult(strmsg('+', "OK"), nil)
+					results[i] = NewResult(strmsg('+', "OK"), nil)
+					results[i+1] = NewResult(strmsg('+', "OK"), nil)
+					results[i+2] = NewResult(strmsg('+', "OK"), nil)
+					results[i+3] = NewResult(strmsg('+', "OK"), nil)
+					results[i+4] = NewResult(strmsg('+', "OK"), nil)
 
 					// EXEC result at index 5
 					execResp := []RedisMessage{
 						strmsg('+', "OK"),                   // PTTL result
 						strmsg('-', "ASK 0 127.0.0.1:7001"), // CMD result (ASK)
 					}
-					results[i+5] = newResult(slicemsg('*', execResp), nil)
+					results[i+5] = NewResult(slicemsg('*', execResp), nil)
 				}
 				return &redisresults{s: results}
 			},
@@ -7260,16 +7574,16 @@ func TestClusterClientMaxMovedRedirections(t *testing.T) {
 				// 3. (DoMulti handles this step, returning MOVED)
 				// 4. ASK (Limit reached)
 				if attempts == 1 {
-					return newResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)
+					return NewResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil)
 				}
-				return newResult(strmsg('-', "ASK 0 127.0.0.1:7001"), nil)
+				return NewResult(strmsg('-', "ASK 0 127.0.0.1:7001"), nil)
 			},
 			DoMultiFn: func(multi ...Completed) *redisresults {
 				// Used when ASK is handled
 				// Return OK for ASKING, and MOVED for the command
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "OK"), nil),
-					newResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil),
+					NewResult(strmsg('+', "OK"), nil),
+					NewResult(strmsg('-', "MOVED 0 127.0.0.1:7001"), nil),
 				}}
 			},
 		}
@@ -7324,14 +7638,14 @@ func TestClusterClientCacheASKRetry(t *testing.T) {
 		client, m := setup()
 		attempts := 0
 		m.DoCacheFn = func(cmd Cacheable, ttl time.Duration) RedisResult {
-			return newResult(strmsg('-', "ASK 0 :0"), nil)
+			return NewResult(strmsg('-', "ASK 0 :0"), nil)
 		}
 		m.DoMultiFn = func(multi ...Completed) *redisresults {
 			attempts++
 			if attempts == 1 {
-				return &redisresults{s: []RedisResult{{}, {}, {}, {}, newResult(strmsg('-', "ASK 0 :0"), nil), newResult(RedisMessage{typ: '_'}, nil)}}
+				return &redisresults{s: []RedisResult{{}, {}, {}, {}, NewResult(strmsg('-', "ASK 0 :0"), nil), NewResult(RedisMessage{typ: '_'}, nil)}}
 			}
-			return &redisresults{s: []RedisResult{{}, {}, {}, {}, {}, newResult(slicemsg('*', []RedisMessage{{}, {}, {}, {}, {}, strmsg('+', "OK")}), nil)}}
+			return &redisresults{s: []RedisResult{{}, {}, {}, {}, {}, NewResult(slicemsg('*', []RedisMessage{{}, {}, {}, {}, {}, strmsg('+', "OK")}), nil)}}
 		}
 		resp := client.DoCache(context.Background(), client.B().Get().Key("a1").Cache(), 10*time.Second)
 		if v, err := resp.ToString(); err != nil || v != "OK" {
@@ -7347,14 +7661,14 @@ func TestClusterClientCacheASKRetry(t *testing.T) {
 
 		attempts := 0
 		m.DoMultiCacheFn = func(multi ...CacheableTTL) *redisresults {
-			return &redisresults{s: []RedisResult{newResult(strmsg('-', "ASK 0 :0"), nil)}}
+			return &redisresults{s: []RedisResult{NewResult(strmsg('-', "ASK 0 :0"), nil)}}
 		}
 		m.DoMultiFn = func(multi ...Completed) *redisresults {
 			attempts++
 			if attempts == 1 {
-				return &redisresults{s: []RedisResult{{}, {}, {}, {}, newResult(strmsg('-', "ASK 0 :0"), nil), newResult(RedisMessage{typ: '_'}, nil)}}
+				return &redisresults{s: []RedisResult{{}, {}, {}, {}, NewResult(strmsg('-', "ASK 0 :0"), nil), NewResult(RedisMessage{typ: '_'}, nil)}}
 			}
-			return &redisresults{s: []RedisResult{{}, {}, {}, {}, {}, newResult(slicemsg('*', []RedisMessage{{}, {}, {}, {}, {}, strmsg('+', "OK")}), nil)}}
+			return &redisresults{s: []RedisResult{{}, {}, {}, {}, {}, NewResult(slicemsg('*', []RedisMessage{{}, {}, {}, {}, {}, strmsg('+', "OK")}), nil)}}
 		}
 		resps := client.DoMultiCache(context.Background(), CT(client.B().Get().Key("a1").Cache(), 10*time.Second))
 		if v, err := resps[0].ToString(); err != nil || v != "OK" {
@@ -7364,6 +7678,170 @@ func TestClusterClientCacheASKRetry(t *testing.T) {
 			t.Fatalf("expected 2 attempts, got %v", attempts)
 		}
 	})
+
+	t.Run("DoCache Retry on ASK with StaticClientTTL", func(t *testing.T) {
+		client, m := setup()
+		askDone := false
+		m.DoCacheFn = func(cmd Cacheable, ttl time.Duration) RedisResult {
+			return NewResult(strmsg('-', "ASK 0 :0"), nil)
+		}
+		m.DoMultiFn = func(multi ...Completed) *redisresults {
+			askDone = true
+			// askingMultiCache under .ToStaticTTL() must emit a stride-3
+			// packet per key: [OPT_IN, ASKING, cmd]. The full stride-6
+			// standard wire would be 6 cmds for one key.
+			if len(multi) != 3 {
+				t.Errorf("expected 3 cmds on ASK wire under .ToStaticTTL(), got %d", len(multi))
+			}
+			// Reply at offset 2 is the cmd reply directly (no EXEC unwrap).
+			return &redisresults{s: []RedisResult{{}, {}, NewResult(strmsg('+', "OK"), nil)}}
+		}
+		resp := client.DoCache(context.Background(), client.B().Get().Key("a1").Cache().ToStaticTTL(), 10*time.Second)
+		if v, err := resp.ToString(); err != nil || v != "OK" {
+			t.Fatalf("unexpected response %v %v", v, err)
+		}
+		if !askDone {
+			t.Fatalf("ASK redirect path never fired")
+		}
+	})
+
+	t.Run("DoMultiCache Retry on ASK with StaticClientTTL", func(t *testing.T) {
+		client, m := setup()
+		askDone := false
+		m.DoMultiCacheFn = func(multi ...CacheableTTL) *redisresults {
+			return &redisresults{s: []RedisResult{NewResult(strmsg('-', "ASK 0 :0"), nil)}}
+		}
+		m.DoMultiFn = func(multi ...Completed) *redisresults {
+			askDone = true
+			if len(multi) != 3 {
+				t.Errorf("expected 3 cmds on ASK wire under .ToStaticTTL() (1 key × stride 3), got %d", len(multi))
+			}
+			return &redisresults{s: []RedisResult{{}, {}, NewResult(strmsg('+', "OK"), nil)}}
+		}
+		resps := client.DoMultiCache(context.Background(), CT(client.B().Get().Key("a1").Cache().ToStaticTTL(), 10*time.Second))
+		if v, err := resps[0].ToString(); err != nil || v != "OK" {
+			t.Fatalf("unexpected response %v %v", v, err)
+		}
+		if !askDone {
+			t.Fatalf("ASK redirect path never fired")
+		}
+	})
+
+	t.Run("DoCache Retry on ASK with StaticClientTTL transport error", func(t *testing.T) {
+		client, m := setup()
+		askDone := false
+		errInjected := false
+		m.DoCacheFn = func(cmd Cacheable, ttl time.Duration) RedisResult {
+			return NewResult(strmsg('-', "ASK 0 :0"), nil)
+		}
+		m.DoMultiFn = func(multi ...Completed) *redisresults {
+			askDone = true
+			if !errInjected {
+				// First askingMultiCache call: inject a transport error on the
+				// cmd offset (stride-3, offset 2) to exercise the .ToStaticTTL()
+				// ASK-redirect error-propagation branch.
+				errInjected = true
+				return &redisresults{s: []RedisResult{
+					{}, {},
+					NewErrorResult(errors.New("transport: connection closed")),
+				}}
+			}
+			// shouldRefreshRetry treats non-RedisError as RedirectRetry, so
+			// the cluster client loops back through pick → DoCache → ASK →
+			// askingMultiCache. On the second pass, succeed so the test
+			// terminates instead of retrying forever.
+			return &redisresults{s: []RedisResult{{}, {}, NewResult(strmsg('+', "OK"), nil)}}
+		}
+		resp := client.DoCache(context.Background(), client.B().Get().Key("a1").Cache().ToStaticTTL(), 10*time.Second)
+		if v, err := resp.ToString(); err != nil || v != "OK" {
+			t.Fatalf("unexpected final response %v %v", v, err)
+		}
+		if !askDone || !errInjected {
+			t.Fatalf("ASK redirect transport-error path never fired (askDone=%v errInjected=%v)", askDone, errInjected)
+		}
+	})
+
+	t.Run("DoCache Retry on MOVED with StaticClientTTL", func(t *testing.T) {
+		client, m := setup()
+		attempts := 0
+		var taggedOnRetry bool
+		m.DoCacheFn = func(cmd Cacheable, ttl time.Duration) RedisResult {
+			attempts++
+			if attempts == 1 {
+				return NewResult(strmsg('-', "MOVED 0 127.0.0.1:0"), nil)
+			}
+			// Second call runs on the new owner (ncc.DoCache); cluster
+			// passes the original Cacheable, so the static-TTL tag must
+			// still be set on the retry.
+			taggedOnRetry = cmds.IsStaticTTL(Completed(cmd))
+			return NewResult(strmsg('+', "OK"), nil)
+		}
+		resp := client.DoCache(context.Background(), client.B().Get().Key("a1").Cache().ToStaticTTL(), 10*time.Second)
+		if v, err := resp.ToString(); err != nil || v != "OK" {
+			t.Fatalf("unexpected response %v %v", v, err)
+		}
+		if attempts != 2 {
+			t.Fatalf("expected 2 DoCache attempts (initial + MOVED retry), got %d", attempts)
+		}
+		if !taggedOnRetry {
+			t.Fatalf("staticTTLTag should still be set on the cmd when the cluster retries via ncc.DoCache")
+		}
+	})
+
+	t.Run("DoMultiCache Retry on ASK with mixed StaticClientTTL strips tag", func(t *testing.T) {
+		// All-or-nothing: a mixed batch (one tagged, one untagged) must take
+		// the wrapped stride-6 ASK wire AND strip staticTTLTag from every
+		// wire-side cmd. If the tag survives, the read loop on the ASK-target
+		// would fire the static-TTL gate on the cmd's "QUEUED" reply inside
+		// MULTI/EXEC and pollute the cache. We assert here that the wire
+		// length matches stride-6 per key and the cmd at offset 4 has its
+		// staticTTLTag cleared.
+		client, m := setup()
+		var seenStride int
+		var taggedCmdsOnWire int
+		m.DoMultiCacheFn = func(multi ...CacheableTTL) *redisresults {
+			// Force ASK on both keys so askingMultiCache runs with the mixed batch.
+			rs := make([]RedisResult, len(multi))
+			for i := range multi {
+				rs[i] = NewResult(strmsg('-', "ASK 0 :0"), nil)
+			}
+			return &redisresults{s: rs}
+		}
+		m.DoMultiFn = func(multi ...Completed) *redisresults {
+			seenStride = len(multi) / 2 // 2 keys
+			for _, c := range multi {
+				if cmds.IsStaticTTL(c) {
+					taggedCmdsOnWire++
+				}
+			}
+			// Stride-6 EXEC reply per key: array of [PTTL, value]; cmd reply
+			// at offset 4 is "QUEUED" inside the transaction.
+			rs := make([]RedisResult, len(multi))
+			for i := range multi {
+				switch (i + 1) % 6 {
+				case 0: // EXEC reply
+					rs[i] = NewResult(slicemsg('*', []RedisMessage{
+						{typ: ':', intlen: 10000},
+						strmsg('$', "v"),
+					}), nil)
+				default:
+					rs[i] = NewResult(strmsg('+', "OK"), nil)
+				}
+			}
+			return &redisresults{s: rs}
+		}
+		_ = client.DoMultiCache(context.Background(),
+			CT(client.B().Get().Key("k1").Cache().ToStaticTTL(), 10*time.Second),
+			CT(client.B().Get().Key("k2").Cache(), 10*time.Second),
+		)
+		if seenStride != 6 {
+			t.Fatalf("expected stride-6 wrapped ASK wire for mixed batch, got stride %d", seenStride)
+		}
+		if taggedCmdsOnWire != 0 {
+			t.Fatalf("expected staticTTLTag to be stripped from every wire-side cmd in mixed ASK batch, found %d tagged", taggedCmdsOnWire)
+		}
+	})
+
 }
 
 //gocyclo:ignore
@@ -7376,32 +7854,32 @@ func TestClusterClient_SendReadOperationToReplicaNodeWriteOperationToPrimaryNode
 				return slotsMultiResp
 			},
 			"INFO": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "INFO"), nil)
+				return NewResult(strmsg('+', "INFO"), nil)
 			},
 			"SET Do V": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "SET Do V"), nil)
+				return NewResult(strmsg('+', "SET Do V"), nil)
 			},
 			"SET K2{a} V2{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "SET K2{a} V2{a}"), nil)
+				return NewResult(strmsg('+', "SET K2{a} V2{a}"), nil)
 			},
 		},
 		DoMultiFn: func(multi ...Completed) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
 				if strings.HasPrefix(strings.Join(cmd.Commands(), " "), "SET K1") {
-					resps[i] = newResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
+					resps[i] = NewResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
 					continue
 				}
 				if strings.HasPrefix(strings.Join(cmd.Commands(), " "), "SET K2") {
-					resps[i] = newResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
+					resps[i] = NewResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
 					continue
 				}
 				if strings.HasPrefix(strings.Join(cmd.Commands(), " "), "MULTI") {
-					resps[i] = newResult(strmsg('+', "MULTI"), nil)
+					resps[i] = NewResult(strmsg('+', "MULTI"), nil)
 					continue
 				}
 				if strings.HasPrefix(strings.Join(cmd.Commands(), " "), "EXEC") {
-					resps[i] = newResult(strmsg('+', "EXEC"), nil)
+					resps[i] = NewResult(strmsg('+', "EXEC"), nil)
 					continue
 				}
 
@@ -7415,20 +7893,20 @@ func TestClusterClient_SendReadOperationToReplicaNodeWriteOperationToPrimaryNode
 	replicaNodeConn := &mockConn{
 		DoOverride: map[string]func(cmd Completed) RedisResult{
 			"GET Do": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET Do"), nil)
+				return NewResult(strmsg('+', "GET Do"), nil)
 			},
 			"GET K1{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K1{a}"), nil)
+				return NewResult(strmsg('+', "GET K1{a}"), nil)
 			},
 			"GET K2{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K2{a}"), nil)
+				return NewResult(strmsg('+', "GET K2{a}"), nil)
 			},
 		},
 		DoMultiFn: func(multi ...Completed) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
 				if strings.HasPrefix(strings.Join(cmd.Commands(), " "), "GET K1") {
-					resps[i] = newResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
+					resps[i] = NewResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
 					continue
 				}
 
@@ -7440,20 +7918,20 @@ func TestClusterClient_SendReadOperationToReplicaNodeWriteOperationToPrimaryNode
 		},
 		DoCacheOverride: map[string]func(cmd Cacheable, ttl time.Duration) RedisResult{
 			"GET DoCache": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET DoCache"), nil)
+				return NewResult(strmsg('+', "GET DoCache"), nil)
 			},
 			"GET K1{a}": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET K1{a}"), nil)
+				return NewResult(strmsg('+', "GET K1{a}"), nil)
 			},
 			"GET K2{a}": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET K2{a}"), nil)
+				return NewResult(strmsg('+', "GET K2{a}"), nil)
 			},
 		},
 		DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
 				if strings.HasPrefix(strings.Join(cmd.Cmd.Commands(), " "), "GET K1") {
-					resps[i] = newResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
+					resps[i] = NewResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
 					continue
 				}
 
@@ -7682,9 +8160,9 @@ func TestClusterClient_SendReadOperationToReplicaNodeWriteOperationToPrimaryNode
 			return &mockWire{
 				DoMultiFn: func(multi ...Completed) *redisresults {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{strmsg('+', "a")}), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{strmsg('+', "a")}), nil),
 					}}
 				},
 			}
@@ -7744,23 +8222,23 @@ func TestClusterClient_SendReadOperationToReplicaNodeWriteOperationToPrimaryNode
 		closed := false
 		w := &mockWire{
 			DoFn: func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "Delegate"), nil)
+				return NewResult(strmsg('+', "Delegate"), nil)
 			},
 			DoMultiFn: func(cmd ...Completed) *redisresults {
 				if len(cmd) == 4 {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{
 							strmsg('+', "Delegate0"),
 							strmsg('+', "Delegate1"),
 						}), nil),
 					}}
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "Delegate0"), nil),
-					newResult(strmsg('+', "Delegate1"), nil),
+					NewResult(strmsg('+', "Delegate0"), nil),
+					NewResult(strmsg('+', "Delegate1"), nil),
 				}}
 			},
 			ReceiveFn: func(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) error {
@@ -7852,23 +8330,23 @@ func TestClusterClient_SendReadOperationToReplicaNodeWriteOperationToPrimaryNode
 		closed := false
 		w := &mockWire{
 			DoFn: func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "Delegate"), nil)
+				return NewResult(strmsg('+', "Delegate"), nil)
 			},
 			DoMultiFn: func(cmd ...Completed) *redisresults {
 				if len(cmd) == 4 {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{
 							strmsg('+', "Delegate0"),
 							strmsg('+', "Delegate1"),
 						}), nil),
 					}}
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "Delegate0"), nil),
-					newResult(strmsg('+', "Delegate1"), nil),
+					NewResult(strmsg('+', "Delegate0"), nil),
+					NewResult(strmsg('+', "Delegate1"), nil),
 				}}
 			},
 			ReceiveFn: func(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) error {
@@ -7965,40 +8443,40 @@ func TestClusterClient_SendToOnlyPrimaryNodeWhenPrimaryNodeSelected(t *testing.T
 				return slotsMultiResp
 			},
 			"GET Do": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET Do"), nil)
+				return NewResult(strmsg('+', "GET Do"), nil)
 			},
 			"GET K1{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K1{a}"), nil)
+				return NewResult(strmsg('+', "GET K1{a}"), nil)
 			},
 			"GET K2{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K2{a}"), nil)
+				return NewResult(strmsg('+', "GET K2{a}"), nil)
 			},
 			"INFO": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "INFO"), nil)
+				return NewResult(strmsg('+', "INFO"), nil)
 			},
 		},
 		DoMultiFn: func(multi ...Completed) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
 		DoCacheOverride: map[string]func(cmd Cacheable, ttl time.Duration) RedisResult{
 			"GET DoCache": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET DoCache"), nil)
+				return NewResult(strmsg('+', "GET DoCache"), nil)
 			},
 			"GET K1{a}": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET K1{a}"), nil)
+				return NewResult(strmsg('+', "GET K1{a}"), nil)
 			},
 			"GET K2{a}": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET K2{a}"), nil)
+				return NewResult(strmsg('+', "GET K2{a}"), nil)
 			},
 		},
 		DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
@@ -8183,9 +8661,9 @@ func TestClusterClient_SendToOnlyPrimaryNodeWhenPrimaryNodeSelected(t *testing.T
 			return &mockWire{
 				DoMultiFn: func(multi ...Completed) *redisresults {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{strmsg('+', "a")}), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{strmsg('+', "a")}), nil),
 					}}
 				},
 			}
@@ -8246,23 +8724,23 @@ func TestClusterClient_SendToOnlyPrimaryNodeWhenPrimaryNodeSelected(t *testing.T
 		closed := false
 		w := &mockWire{
 			DoFn: func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "Delegate"), nil)
+				return NewResult(strmsg('+', "Delegate"), nil)
 			},
 			DoMultiFn: func(cmd ...Completed) *redisresults {
 				if len(cmd) == 4 {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{
 							strmsg('+', "Delegate0"),
 							strmsg('+', "Delegate1"),
 						}), nil),
 					}}
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "Delegate0"), nil),
-					newResult(strmsg('+', "Delegate1"), nil),
+					NewResult(strmsg('+', "Delegate0"), nil),
+					NewResult(strmsg('+', "Delegate1"), nil),
 				}}
 			},
 			ReceiveFn: func(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) error {
@@ -8354,23 +8832,23 @@ func TestClusterClient_SendToOnlyPrimaryNodeWhenPrimaryNodeSelected(t *testing.T
 		closed := false
 		w := &mockWire{
 			DoFn: func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "Delegate"), nil)
+				return NewResult(strmsg('+', "Delegate"), nil)
 			},
 			DoMultiFn: func(cmd ...Completed) *redisresults {
 				if len(cmd) == 4 {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{
 							strmsg('+', "Delegate0"),
 							strmsg('+', "Delegate1"),
 						}), nil),
 					}}
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "Delegate0"), nil),
-					newResult(strmsg('+', "Delegate1"), nil),
+					NewResult(strmsg('+', "Delegate0"), nil),
+					NewResult(strmsg('+', "Delegate1"), nil),
 				}}
 			},
 			ReceiveFn: func(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) error {
@@ -8466,7 +8944,7 @@ func TestClusterClientConnLifetime(t *testing.T) {
 				if strings.Join(cmd.Commands(), " ") == "CLUSTER SLOTS" {
 					return slotsMultiResp
 				}
-				return newResult(strmsg('+', "OK"), nil)
+				return NewResult(strmsg('+', "OK"), nil)
 			},
 		}
 		client, err := newClusterClient(
@@ -8488,9 +8966,9 @@ func TestClusterClientConnLifetime(t *testing.T) {
 				return slotsMultiResp
 			}
 			if atomic.AddInt64(&attempts, 1) == 1 {
-				return newErrResult(errConnExpired)
+				return NewErrorResult(errConnExpired)
 			}
-			return newResult(strmsg('+', "OK"), nil)
+			return NewResult(strmsg('+', "OK"), nil)
 		}
 		c := client.B().Get().Key("Do").Build()
 		if v, err := client.Do(context.Background(), c).ToString(); err != nil || v != "OK" {
@@ -8507,11 +8985,11 @@ func TestClusterClientConnLifetime(t *testing.T) {
 			}
 			switch atomic.AddInt64(&attempts, 1) {
 			case 1:
-				return newResult(strmsg('-', "MOVED 0 :1"), nil)
+				return NewResult(strmsg('-', "MOVED 0 :1"), nil)
 			case 2:
-				return newErrResult(errConnExpired)
+				return NewErrorResult(errConnExpired)
 			}
-			return newResult(strmsg('+', "OK"), nil)
+			return NewResult(strmsg('+', "OK"), nil)
 		}
 		c := client.B().Get().Key("Do").Build()
 		if v, err := client.Do(context.Background(), c).ToString(); err != nil || v != "OK" {
@@ -8526,13 +9004,13 @@ func TestClusterClientConnLifetime(t *testing.T) {
 			if strings.Join(cmd.Commands(), " ") == "CLUSTER SLOTS" {
 				return slotsMultiResp
 			}
-			return newResult(strmsg('-', "ASK 0 :0"), nil)
+			return NewResult(strmsg('-', "ASK 0 :0"), nil)
 		}
 		m.DoMultiFn = func(multi ...Completed) *redisresults {
 			if atomic.AddInt64(&attempts, 1) == 1 {
-				return &redisresults{s: []RedisResult{newResult(strmsg('+', "OK"), nil), newErrResult(errConnExpired)}}
+				return &redisresults{s: []RedisResult{NewResult(strmsg('+', "OK"), nil), NewErrorResult(errConnExpired)}}
 			}
-			return &redisresults{s: []RedisResult{newResult(strmsg('+', "OK"), nil), newResult(strmsg('+', "OK"), nil)}}
+			return &redisresults{s: []RedisResult{NewResult(strmsg('+', "OK"), nil), NewResult(strmsg('+', "OK"), nil)}}
 		}
 		c := client.B().Get().Key("Do").Build()
 		if v, err := client.Do(context.Background(), c).ToString(); err != nil || v != "OK" {
@@ -8549,9 +9027,9 @@ func TestClusterClientConnLifetime(t *testing.T) {
 				return slotsMultiResp
 			}
 			if atomic.AddInt64(&attempts, 1) == 1 {
-				return newErrResult(errConnExpired)
+				return NewErrorResult(errConnExpired)
 			}
-			return newResult(strmsg('+', "OK"), nil)
+			return NewResult(strmsg('+', "OK"), nil)
 		}
 		if v, err := client.DoCache(context.Background(), client.B().Get().Key("Do").Cache(), 0).ToString(); err != nil || v != "OK" {
 			t.Fatalf("unexpected response %v %v", v, err)
@@ -8568,11 +9046,11 @@ func TestClusterClientConnLifetime(t *testing.T) {
 			}
 			switch atomic.AddInt64(&attempts, 1) {
 			case 1:
-				return newResult(strmsg('-', "MOVED 0 :1"), nil)
+				return NewResult(strmsg('-', "MOVED 0 :1"), nil)
 			case 2:
-				return newErrResult(errConnExpired)
+				return NewErrorResult(errConnExpired)
 			}
-			return newResult(strmsg('+', "OK"), nil)
+			return NewResult(strmsg('+', "OK"), nil)
 		}
 		if v, err := client.DoCache(context.Background(), client.B().Get().Key("Do").Cache(), 0).ToString(); err != nil || v != "OK" {
 			t.Fatalf("unexpected response %v %v", v, err)
@@ -8584,13 +9062,13 @@ func TestClusterClientConnLifetime(t *testing.T) {
 		var attempts int64
 		m.DoFn = func(cmd Completed) RedisResult { return slotsMultiResp }
 		m.DoCacheFn = func(cmd Cacheable, ttl time.Duration) RedisResult {
-			return newResult(strmsg('-', "ASK 0 :0"), nil)
+			return NewResult(strmsg('-', "ASK 0 :0"), nil)
 		}
 		m.DoMultiFn = func(multi ...Completed) *redisresults {
 			if atomic.AddInt64(&attempts, 1) == 1 {
-				return &redisresults{s: []RedisResult{{}, newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired)}}
+				return &redisresults{s: []RedisResult{{}, NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired)}}
 			}
-			return &redisresults{s: []RedisResult{{}, {}, {}, {}, {}, newResult(slicemsg('*', []RedisMessage{{}, strmsg('+', "OK")}), nil)}}
+			return &redisresults{s: []RedisResult{{}, {}, {}, {}, {}, NewResult(slicemsg('*', []RedisMessage{{}, strmsg('+', "OK")}), nil)}}
 		}
 		if v, err := client.DoCache(context.Background(), client.B().Get().Key("Do").Cache(), 0).ToString(); err != nil || v != "OK" {
 			t.Fatalf("unexpected response %v %v", v, err)
@@ -8603,9 +9081,9 @@ func TestClusterClientConnLifetime(t *testing.T) {
 		m.DoFn = func(cmd Completed) RedisResult { return slotsMultiResp }
 		m.DoMultiFn = func(multi ...Completed) *redisresults {
 			if atomic.AddInt64(&attempts, 1) == 1 {
-				return &redisresults{s: []RedisResult{newErrResult(errConnExpired)}}
+				return &redisresults{s: []RedisResult{NewErrorResult(errConnExpired)}}
 			}
-			return &redisresults{s: []RedisResult{newResult(strmsg('+', "OK"), nil)}}
+			return &redisresults{s: []RedisResult{NewResult(strmsg('+', "OK"), nil)}}
 		}
 		if v, err := client.DoMulti(context.Background(), client.B().Get().Key("Do").Build())[0].ToString(); err != nil || v != "OK" {
 			t.Fatalf("unexpected response %v %v", v, err)
@@ -8618,10 +9096,10 @@ func TestClusterClientConnLifetime(t *testing.T) {
 		m.DoFn = func(cmd Completed) RedisResult { return slotsMultiResp }
 		m.DoMultiFn = func(multi ...Completed) *redisresults {
 			if atomic.AddInt64(&attempts, 1) == 1 {
-				return &redisresults{s: []RedisResult{newResult(strmsg('+', "OK"), nil), newErrResult(errConnExpired)}}
+				return &redisresults{s: []RedisResult{NewResult(strmsg('+', "OK"), nil), NewErrorResult(errConnExpired)}}
 			}
 			// recover the failure of the first call
-			return &redisresults{s: []RedisResult{newResult(strmsg('+', "OK"), nil)}}
+			return &redisresults{s: []RedisResult{NewResult(strmsg('+', "OK"), nil)}}
 		}
 		resps := client.DoMulti(context.Background(), client.B().Get().Key("Do").Build(), client.B().Get().Key("Do").Build())
 		if len(resps) != 2 {
@@ -8645,54 +9123,54 @@ func TestClusterClientConnLifetime(t *testing.T) {
 			switch atomic.AddInt64(&attempts, 1) {
 			case 1: // errConnExpired at the head of processing
 				orgMulti = multi
-				return &redisresults{s: []RedisResult{newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired)}}
+				return &redisresults{s: []RedisResult{NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired)}}
 			case 2: // errConnExpired at Multi command
 				if len(multi) != 6 || !reflect.DeepEqual(multi[0].Commands(), orgMulti[0].Commands()) {
 					t.Fatalf("unexpected multi when errConnExpired occurred at the head of processing, %v", multi)
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "1"), nil),
-					newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired),
+					NewResult(strmsg('+', "1"), nil),
+					NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired),
 				}}
 			case 3: // errConnExpired in the middle of transaction block
 				if len(multi) != 5 || !reflect.DeepEqual(multi[0].Commands(), orgMulti[1].Commands()) {
 					t.Fatalf("unexpected multi when errConnExpired occurred at Multi Command, %v", multi)
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "OK"), nil),
-					newResult(strmsg('+', "QUEUE"), nil),
-					newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired),
+					NewResult(strmsg('+', "OK"), nil),
+					NewResult(strmsg('+', "QUEUE"), nil),
+					NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired),
 				}}
 			case 4: // errConnExpired at Exec Command
 				if len(multi) != 5 || !reflect.DeepEqual(multi[0].Commands(), orgMulti[1].Commands()) {
 					t.Fatalf("unexpected multi when errConnExpired occurred in the middle of transaction block, %v", multi)
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "OK"), nil),
-					newResult(strmsg('+', "QUEUE"), nil),
-					newResult(strmsg('+', "QUEUE"), nil),
-					newErrResult(errConnExpired), newErrResult(errConnExpired),
+					NewResult(strmsg('+', "OK"), nil),
+					NewResult(strmsg('+', "QUEUE"), nil),
+					NewResult(strmsg('+', "QUEUE"), nil),
+					NewErrorResult(errConnExpired), NewErrorResult(errConnExpired),
 				}}
 			case 5: // errConnExpired at end of processing
 				if len(multi) != 5 || !reflect.DeepEqual(multi[0].Commands(), orgMulti[1].Commands()) {
 					t.Fatalf("unexpected multi when errConnExpired occurred at at Exec Command, %v", multi)
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "OK"), nil),
-					newResult(strmsg('+', "QUEUE"), nil),
-					newResult(strmsg('+', "QUEUE"), nil),
-					newResult(slicemsg('*', []RedisMessage{
+					NewResult(strmsg('+', "OK"), nil),
+					NewResult(strmsg('+', "QUEUE"), nil),
+					NewResult(strmsg('+', "QUEUE"), nil),
+					NewResult(slicemsg('*', []RedisMessage{
 						strmsg('+', "2"),
 						strmsg('+', "3"),
 					}), nil),
-					newErrResult(errConnExpired),
+					NewErrorResult(errConnExpired),
 				}}
 			case 6:
 				if len(multi) != 1 || !reflect.DeepEqual(multi[0].Commands(), orgMulti[5].Commands()) {
 					t.Fatalf("unexpected multi when errConnExpired occurred at end of processing, %v", multi)
 				}
 			}
-			return &redisresults{s: []RedisResult{newResult(strmsg('+', "4"), nil)}}
+			return &redisresults{s: []RedisResult{NewResult(strmsg('+', "4"), nil)}}
 		}
 		multi := []Completed{
 			client.B().Get().Key("1{t}").Build(),
@@ -8735,15 +9213,15 @@ func TestClusterClientConnLifetime(t *testing.T) {
 			switch atomic.AddInt64(&attempts, 1) {
 			case 1:
 				for i := range ret {
-					ret[i] = newResult(strmsg('-', "ASK 0 :1"), nil)
+					ret[i] = NewResult(strmsg('-', "ASK 0 :1"), nil)
 				}
 				return &redisresults{s: ret}
 			case 2:
-				return &redisresults{s: []RedisResult{newResult(strmsg('+', "OK"), nil), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired)}}
+				return &redisresults{s: []RedisResult{NewResult(strmsg('+', "OK"), nil), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired)}}
 			}
 			for i := 0; i < len(multi); i += 2 {
-				ret[i] = newResult(strmsg('+', "OK"), nil)
-				ret[i+1] = newResult(strmsg('+', multi[i+1].Commands()[1]), nil)
+				ret[i] = NewResult(strmsg('+', "OK"), nil)
+				ret[i+1] = NewResult(strmsg('+', multi[i+1].Commands()[1]), nil)
 			}
 			return &redisresults{s: ret}
 		}
@@ -8775,73 +9253,73 @@ func TestClusterClientConnLifetime(t *testing.T) {
 				ret := make([]RedisResult, len(multi))
 				for i := range ret {
 					if isMulti(multi[i]) || isExec(multi[i]) {
-						ret[i] = newResult(strmsg('+', "OK"), nil)
+						ret[i] = NewResult(strmsg('+', "OK"), nil)
 						continue
 					}
-					ret[i] = newResult(strmsg('-', "ASK 0 :1"), nil)
+					ret[i] = NewResult(strmsg('-', "ASK 0 :1"), nil)
 				}
 				return &redisresults{s: ret}
 			case 2: // errConnExpired at the head of processing
 				orgMulti = multi
-				return &redisresults{s: []RedisResult{newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired)}}
+				return &redisresults{s: []RedisResult{NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired)}}
 			case 3: // errConnExpired at Asking command before Multi command
 				if len(multi) != 9 || !reflect.DeepEqual(multi[0].Commands(), orgMulti[0].Commands()) {
 					t.Fatalf("unexpected multi when errConnExpired occurred at the head of processing, %v", multi)
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "OK"), nil),
-					newResult(strmsg('+', "1"), nil),
-					newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired),
+					NewResult(strmsg('+', "OK"), nil),
+					NewResult(strmsg('+', "1"), nil),
+					NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired),
 				}}
 			case 4: // errConnExpired at Multi command
 				if len(multi) != 7 || !reflect.DeepEqual(multi[0].Commands(), orgMulti[2].Commands()) {
 					t.Fatalf("unexpected multi when errConnExpired occurred at Asking command before Multi command, %v", multi)
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "OK"), nil),
-					newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired),
+					NewResult(strmsg('+', "OK"), nil),
+					NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired),
 				}}
 			case 5: // errConnExpired in the middle of transaction block
 				if len(multi) != 7 || !reflect.DeepEqual(multi[0].Commands(), orgMulti[2].Commands()) {
 					t.Fatalf("unexpected multi when errConnExpired occurred at Multi Command, %v", multi)
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "OK"), nil),
-					newResult(strmsg('+', "OK"), nil),
-					newResult(strmsg('+', "QUEUE"), nil),
-					newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired),
+					NewResult(strmsg('+', "OK"), nil),
+					NewResult(strmsg('+', "OK"), nil),
+					NewResult(strmsg('+', "QUEUE"), nil),
+					NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired),
 				}}
 			case 6: // errConnExpired at Exec Command
 				if len(multi) != 7 || !reflect.DeepEqual(multi[0].Commands(), orgMulti[2].Commands()) {
 					t.Fatalf("unexpected multi when errConnExpired occurred in the middle of transaction block, %v", multi)
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "OK"), nil),
-					newResult(strmsg('+', "QUEUE"), nil),
-					newResult(strmsg('+', "QUEUE"), nil),
-					newErrResult(errConnExpired), newErrResult(errConnExpired), newErrResult(errConnExpired),
+					NewResult(strmsg('+', "OK"), nil),
+					NewResult(strmsg('+', "QUEUE"), nil),
+					NewResult(strmsg('+', "QUEUE"), nil),
+					NewErrorResult(errConnExpired), NewErrorResult(errConnExpired), NewErrorResult(errConnExpired),
 				}}
 			case 7: // errConnExpired at end of processing
 				if len(multi) != 7 || !reflect.DeepEqual(multi[0].Commands(), orgMulti[2].Commands()) {
 					t.Fatalf("unexpected multi when errConnExpired occurred at at Exec Command, %v", multi)
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "OK"), nil),
-					newResult(strmsg('+', "QUEUE"), nil),
-					newResult(strmsg('+', "QUEUE"), nil),
-					newResult(slicemsg('*', []RedisMessage{
+					NewResult(strmsg('+', "OK"), nil),
+					NewResult(strmsg('+', "QUEUE"), nil),
+					NewResult(strmsg('+', "QUEUE"), nil),
+					NewResult(slicemsg('*', []RedisMessage{
 						strmsg('+', "2"),
 						strmsg('+', "3"),
 					}), nil),
-					newResult(strmsg('+', "OK"), nil),
-					newErrResult(errConnExpired),
+					NewResult(strmsg('+', "OK"), nil),
+					NewErrorResult(errConnExpired),
 				}}
 			case 8:
 				if len(multi) != 2 || !reflect.DeepEqual(multi[0].Commands(), orgMulti[7].Commands()) {
 					t.Fatalf("unexpected multi when errConnExpired occurred at end of processing, %v", multi)
 				}
 			}
-			return &redisresults{s: []RedisResult{newResult(strmsg('+', "4"), nil)}}
+			return &redisresults{s: []RedisResult{NewResult(strmsg('+', "4"), nil)}}
 		}
 		multi := []Completed{
 			client.B().Get().Key("1{t}").Build(),
@@ -8880,10 +9358,10 @@ func TestClusterClientConnLifetime(t *testing.T) {
 		var attempts int64
 		m.DoMultiCacheFn = func(multi ...CacheableTTL) *redisresults {
 			if atomic.AddInt64(&attempts, 1) == 1 {
-				return &redisresults{s: []RedisResult{newErrResult(errConnExpired)}}
+				return &redisresults{s: []RedisResult{NewErrorResult(errConnExpired)}}
 			}
 			// recover the failure of the first call
-			return &redisresults{s: []RedisResult{newResult(strmsg('+', "OK"), nil)}}
+			return &redisresults{s: []RedisResult{NewResult(strmsg('+', "OK"), nil)}}
 		}
 		if v, err := client.DoMultiCache(context.Background(), CT(client.B().Get().Key("Do").Cache(), 0))[0].ToString(); err != nil || v != "OK" {
 			t.Fatalf("unexpected response %v %v", v, err)
@@ -8895,10 +9373,10 @@ func TestClusterClientConnLifetime(t *testing.T) {
 		var attempts int64
 		m.DoMultiCacheFn = func(multi ...CacheableTTL) *redisresults {
 			if atomic.AddInt64(&attempts, 1) == 1 {
-				return &redisresults{s: []RedisResult{newResult(strmsg('+', "OK"), nil), newErrResult(errConnExpired)}}
+				return &redisresults{s: []RedisResult{NewResult(strmsg('+', "OK"), nil), NewErrorResult(errConnExpired)}}
 			}
 			// recover the failure of the first call
-			return &redisresults{s: []RedisResult{newResult(strmsg('+', "OK"), nil)}}
+			return &redisresults{s: []RedisResult{NewResult(strmsg('+', "OK"), nil)}}
 		}
 		resps := client.DoMultiCache(context.Background(), CT(client.B().Get().Key("Do").Cache(), 0), CT(client.B().Get().Key("Do").Cache(), 0))
 		if len(resps) != 2 {
@@ -8936,14 +9414,14 @@ func TestClusterClient_SendToAlternatePrimaryAndReplicaNodes(t *testing.T) {
 		DoMultiFn: func(multi ...Completed) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
 		DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
@@ -8952,13 +9430,13 @@ func TestClusterClient_SendToAlternatePrimaryAndReplicaNodes(t *testing.T) {
 				return slotsMultiResp
 			},
 			"INFO": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "INFO"), nil)
+				return NewResult(strmsg('+', "INFO"), nil)
 			},
 			"GET K1{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K1{a}"), nil)
+				return NewResult(strmsg('+', "GET K1{a}"), nil)
 			},
 			"GET K2{b}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K2{b}"), nil)
+				return NewResult(strmsg('+', "GET K2{b}"), nil)
 			},
 		},
 	}
@@ -8966,31 +9444,31 @@ func TestClusterClient_SendToAlternatePrimaryAndReplicaNodes(t *testing.T) {
 		DoMultiFn: func(multi ...Completed) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
 		DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
 		DoOverride: map[string]func(cmd Completed) RedisResult{
 			"GET Do": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET Do"), nil)
+				return NewResult(strmsg('+', "GET Do"), nil)
 			},
 			"GET K1{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K1{a}"), nil)
+				return NewResult(strmsg('+', "GET K1{a}"), nil)
 			},
 			"GET K2{b}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K2{b}"), nil)
+				return NewResult(strmsg('+', "GET K2{b}"), nil)
 			},
 		},
 		DoCacheOverride: map[string]func(cmd Cacheable, ttl time.Duration) RedisResult{
 			"GET DoCache": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET DoCache"), nil)
+				return NewResult(strmsg('+', "GET DoCache"), nil)
 			},
 		},
 	}
@@ -9077,40 +9555,40 @@ func TestClusterClient_ReadNodeSelector_SendToOnlyPrimaryNodeWhenPrimaryNodeSele
 				return slotsMultiResp
 			},
 			"GET Do": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET Do"), nil)
+				return NewResult(strmsg('+', "GET Do"), nil)
 			},
 			"GET K1{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K1{a}"), nil)
+				return NewResult(strmsg('+', "GET K1{a}"), nil)
 			},
 			"GET K2{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K2{a}"), nil)
+				return NewResult(strmsg('+', "GET K2{a}"), nil)
 			},
 			"INFO": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "INFO"), nil)
+				return NewResult(strmsg('+', "INFO"), nil)
 			},
 		},
 		DoMultiFn: func(multi ...Completed) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
 		DoCacheOverride: map[string]func(cmd Cacheable, ttl time.Duration) RedisResult{
 			"GET DoCache": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET DoCache"), nil)
+				return NewResult(strmsg('+', "GET DoCache"), nil)
 			},
 			"GET K1{a}": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET K1{a}"), nil)
+				return NewResult(strmsg('+', "GET K1{a}"), nil)
 			},
 			"GET K2{a}": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET K2{a}"), nil)
+				return NewResult(strmsg('+', "GET K2{a}"), nil)
 			},
 		},
 		DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
@@ -9295,9 +9773,9 @@ func TestClusterClient_ReadNodeSelector_SendToOnlyPrimaryNodeWhenPrimaryNodeSele
 			return &mockWire{
 				DoMultiFn: func(multi ...Completed) *redisresults {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{strmsg('+', "a")}), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{strmsg('+', "a")}), nil),
 					}}
 				},
 			}
@@ -9358,23 +9836,23 @@ func TestClusterClient_ReadNodeSelector_SendToOnlyPrimaryNodeWhenPrimaryNodeSele
 		closed := false
 		w := &mockWire{
 			DoFn: func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "Delegate"), nil)
+				return NewResult(strmsg('+', "Delegate"), nil)
 			},
 			DoMultiFn: func(cmd ...Completed) *redisresults {
 				if len(cmd) == 4 {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{
 							strmsg('+', "Delegate0"),
 							strmsg('+', "Delegate1"),
 						}), nil),
 					}}
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "Delegate0"), nil),
-					newResult(strmsg('+', "Delegate1"), nil),
+					NewResult(strmsg('+', "Delegate0"), nil),
+					NewResult(strmsg('+', "Delegate1"), nil),
 				}}
 			},
 			ReceiveFn: func(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) error {
@@ -9466,23 +9944,23 @@ func TestClusterClient_ReadNodeSelector_SendToOnlyPrimaryNodeWhenPrimaryNodeSele
 		closed := false
 		w := &mockWire{
 			DoFn: func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "Delegate"), nil)
+				return NewResult(strmsg('+', "Delegate"), nil)
 			},
 			DoMultiFn: func(cmd ...Completed) *redisresults {
 				if len(cmd) == 4 {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{
 							strmsg('+', "Delegate0"),
 							strmsg('+', "Delegate1"),
 						}), nil),
 					}}
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "Delegate0"), nil),
-					newResult(strmsg('+', "Delegate1"), nil),
+					NewResult(strmsg('+', "Delegate0"), nil),
+					NewResult(strmsg('+', "Delegate1"), nil),
 				}}
 			},
 			ReceiveFn: func(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) error {
@@ -9578,40 +10056,40 @@ func TestClusterClient_ReadNodeSelector_SendToOnlyPrimaryNodeWhenIndexIsOutOfRan
 				return slotsMultiResp
 			},
 			"GET Do": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET Do"), nil)
+				return NewResult(strmsg('+', "GET Do"), nil)
 			},
 			"GET K1{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K1{a}"), nil)
+				return NewResult(strmsg('+', "GET K1{a}"), nil)
 			},
 			"GET K2{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K2{a}"), nil)
+				return NewResult(strmsg('+', "GET K2{a}"), nil)
 			},
 			"INFO": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "INFO"), nil)
+				return NewResult(strmsg('+', "INFO"), nil)
 			},
 		},
 		DoMultiFn: func(multi ...Completed) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
 		DoCacheOverride: map[string]func(cmd Cacheable, ttl time.Duration) RedisResult{
 			"GET DoCache": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET DoCache"), nil)
+				return NewResult(strmsg('+', "GET DoCache"), nil)
 			},
 			"GET K1{a}": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET K1{a}"), nil)
+				return NewResult(strmsg('+', "GET K1{a}"), nil)
 			},
 			"GET K2{a}": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET K2{a}"), nil)
+				return NewResult(strmsg('+', "GET K2{a}"), nil)
 			},
 		},
 		DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
@@ -9796,9 +10274,9 @@ func TestClusterClient_ReadNodeSelector_SendToOnlyPrimaryNodeWhenIndexIsOutOfRan
 			return &mockWire{
 				DoMultiFn: func(multi ...Completed) *redisresults {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{strmsg('+', "a")}), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{strmsg('+', "a")}), nil),
 					}}
 				},
 			}
@@ -9859,23 +10337,23 @@ func TestClusterClient_ReadNodeSelector_SendToOnlyPrimaryNodeWhenIndexIsOutOfRan
 		closed := false
 		w := &mockWire{
 			DoFn: func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "Delegate"), nil)
+				return NewResult(strmsg('+', "Delegate"), nil)
 			},
 			DoMultiFn: func(cmd ...Completed) *redisresults {
 				if len(cmd) == 4 {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{
 							strmsg('+', "Delegate0"),
 							strmsg('+', "Delegate1"),
 						}), nil),
 					}}
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "Delegate0"), nil),
-					newResult(strmsg('+', "Delegate1"), nil),
+					NewResult(strmsg('+', "Delegate0"), nil),
+					NewResult(strmsg('+', "Delegate1"), nil),
 				}}
 			},
 			ReceiveFn: func(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) error {
@@ -9967,23 +10445,23 @@ func TestClusterClient_ReadNodeSelector_SendToOnlyPrimaryNodeWhenIndexIsOutOfRan
 		closed := false
 		w := &mockWire{
 			DoFn: func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "Delegate"), nil)
+				return NewResult(strmsg('+', "Delegate"), nil)
 			},
 			DoMultiFn: func(cmd ...Completed) *redisresults {
 				if len(cmd) == 4 {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{
 							strmsg('+', "Delegate0"),
 							strmsg('+', "Delegate1"),
 						}), nil),
 					}}
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "Delegate0"), nil),
-					newResult(strmsg('+', "Delegate1"), nil),
+					NewResult(strmsg('+', "Delegate0"), nil),
+					NewResult(strmsg('+', "Delegate1"), nil),
 				}}
 			},
 			ReceiveFn: func(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) error {
@@ -10079,32 +10557,32 @@ func TestClusterClient_ReadNodeSelector_SendReadOperationToReplicaNodeWriteOpera
 				return slotsMultiResp
 			},
 			"INFO": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "INFO"), nil)
+				return NewResult(strmsg('+', "INFO"), nil)
 			},
 			"SET Do V": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "SET Do V"), nil)
+				return NewResult(strmsg('+', "SET Do V"), nil)
 			},
 			"SET K2{a} V2{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "SET K2{a} V2{a}"), nil)
+				return NewResult(strmsg('+', "SET K2{a} V2{a}"), nil)
 			},
 		},
 		DoMultiFn: func(multi ...Completed) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
 				if strings.HasPrefix(strings.Join(cmd.Commands(), " "), "SET K1") {
-					resps[i] = newResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
+					resps[i] = NewResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
 					continue
 				}
 				if strings.HasPrefix(strings.Join(cmd.Commands(), " "), "SET K2") {
-					resps[i] = newResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
+					resps[i] = NewResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
 					continue
 				}
 				if strings.HasPrefix(strings.Join(cmd.Commands(), " "), "MULTI") {
-					resps[i] = newResult(strmsg('+', "MULTI"), nil)
+					resps[i] = NewResult(strmsg('+', "MULTI"), nil)
 					continue
 				}
 				if strings.HasPrefix(strings.Join(cmd.Commands(), " "), "EXEC") {
-					resps[i] = newResult(strmsg('+', "EXEC"), nil)
+					resps[i] = NewResult(strmsg('+', "EXEC"), nil)
 					continue
 				}
 
@@ -10118,20 +10596,20 @@ func TestClusterClient_ReadNodeSelector_SendReadOperationToReplicaNodeWriteOpera
 	replicaNodeConn := &mockConn{
 		DoOverride: map[string]func(cmd Completed) RedisResult{
 			"GET Do": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET Do"), nil)
+				return NewResult(strmsg('+', "GET Do"), nil)
 			},
 			"GET K1{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K1{a}"), nil)
+				return NewResult(strmsg('+', "GET K1{a}"), nil)
 			},
 			"GET K2{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K2{a}"), nil)
+				return NewResult(strmsg('+', "GET K2{a}"), nil)
 			},
 		},
 		DoMultiFn: func(multi ...Completed) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
 				if strings.HasPrefix(strings.Join(cmd.Commands(), " "), "GET K1") {
-					resps[i] = newResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
+					resps[i] = NewResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
 					continue
 				}
 
@@ -10143,20 +10621,20 @@ func TestClusterClient_ReadNodeSelector_SendReadOperationToReplicaNodeWriteOpera
 		},
 		DoCacheOverride: map[string]func(cmd Cacheable, ttl time.Duration) RedisResult{
 			"GET DoCache": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET DoCache"), nil)
+				return NewResult(strmsg('+', "GET DoCache"), nil)
 			},
 			"GET K1{a}": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET K1{a}"), nil)
+				return NewResult(strmsg('+', "GET K1{a}"), nil)
 			},
 			"GET K2{a}": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET K2{a}"), nil)
+				return NewResult(strmsg('+', "GET K2{a}"), nil)
 			},
 		},
 		DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
 				if strings.HasPrefix(strings.Join(cmd.Cmd.Commands(), " "), "GET K1") {
-					resps[i] = newResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
+					resps[i] = NewResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
 					continue
 				}
 
@@ -10385,9 +10863,9 @@ func TestClusterClient_ReadNodeSelector_SendReadOperationToReplicaNodeWriteOpera
 			return &mockWire{
 				DoMultiFn: func(multi ...Completed) *redisresults {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{strmsg('+', "a")}), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{strmsg('+', "a")}), nil),
 					}}
 				},
 			}
@@ -10447,23 +10925,23 @@ func TestClusterClient_ReadNodeSelector_SendReadOperationToReplicaNodeWriteOpera
 		closed := false
 		w := &mockWire{
 			DoFn: func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "Delegate"), nil)
+				return NewResult(strmsg('+', "Delegate"), nil)
 			},
 			DoMultiFn: func(cmd ...Completed) *redisresults {
 				if len(cmd) == 4 {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{
 							strmsg('+', "Delegate0"),
 							strmsg('+', "Delegate1"),
 						}), nil),
 					}}
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "Delegate0"), nil),
-					newResult(strmsg('+', "Delegate1"), nil),
+					NewResult(strmsg('+', "Delegate0"), nil),
+					NewResult(strmsg('+', "Delegate1"), nil),
 				}}
 			},
 			ReceiveFn: func(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) error {
@@ -10555,23 +11033,23 @@ func TestClusterClient_ReadNodeSelector_SendReadOperationToReplicaNodeWriteOpera
 		closed := false
 		w := &mockWire{
 			DoFn: func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "Delegate"), nil)
+				return NewResult(strmsg('+', "Delegate"), nil)
 			},
 			DoMultiFn: func(cmd ...Completed) *redisresults {
 				if len(cmd) == 4 {
 					return &redisresults{s: []RedisResult{
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(strmsg('+', "OK"), nil),
-						newResult(slicemsg('*', []RedisMessage{
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(strmsg('+', "OK"), nil),
+						NewResult(slicemsg('*', []RedisMessage{
 							strmsg('+', "Delegate0"),
 							strmsg('+', "Delegate1"),
 						}), nil),
 					}}
 				}
 				return &redisresults{s: []RedisResult{
-					newResult(strmsg('+', "Delegate0"), nil),
-					newResult(strmsg('+', "Delegate1"), nil),
+					NewResult(strmsg('+', "Delegate0"), nil),
+					NewResult(strmsg('+', "Delegate1"), nil),
 				}}
 			},
 			ReceiveFn: func(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) error {
@@ -10665,14 +11143,14 @@ func TestClusterClient_ReadNodeSelector_SendToAlternatePrimaryAndReplicaNodes(t 
 		DoMultiFn: func(multi ...Completed) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
 		DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
@@ -10681,13 +11159,13 @@ func TestClusterClient_ReadNodeSelector_SendToAlternatePrimaryAndReplicaNodes(t 
 				return slotsMultiResp
 			},
 			"INFO": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "INFO"), nil)
+				return NewResult(strmsg('+', "INFO"), nil)
 			},
 			"GET K1{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K1{a}"), nil)
+				return NewResult(strmsg('+', "GET K1{a}"), nil)
 			},
 			"GET K2{b}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K2{b}"), nil)
+				return NewResult(strmsg('+', "GET K2{b}"), nil)
 			},
 		},
 	}
@@ -10695,31 +11173,31 @@ func TestClusterClient_ReadNodeSelector_SendToAlternatePrimaryAndReplicaNodes(t 
 		DoMultiFn: func(multi ...Completed) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
 		DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
 		DoOverride: map[string]func(cmd Completed) RedisResult{
 			"GET Do": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET Do"), nil)
+				return NewResult(strmsg('+', "GET Do"), nil)
 			},
 			"GET K1{a}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K1{a}"), nil)
+				return NewResult(strmsg('+', "GET K1{a}"), nil)
 			},
 			"GET K2{b}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K2{b}"), nil)
+				return NewResult(strmsg('+', "GET K2{b}"), nil)
 			},
 		},
 		DoCacheOverride: map[string]func(cmd Cacheable, ttl time.Duration) RedisResult{
 			"GET DoCache": func(cmd Cacheable, ttl time.Duration) RedisResult {
-				return newResult(strmsg('+', "GET DoCache"), nil)
+				return NewResult(strmsg('+', "GET DoCache"), nil)
 			},
 		},
 	}
@@ -10805,7 +11283,7 @@ func TestClusterClient_Refresh_MissingSlotsForReplicas_Do(t *testing.T) {
 		DoOverride: map[string]func(cmd Completed) RedisResult{
 			"CLUSTER SLOTS": func(cmd Completed) RedisResult {
 				if atomic.AddInt64(&refresh, 1) == 1 {
-					return newResult(slicemsg('*', slotsMultiResp.val.values()[:1]), nil)
+					return NewResult(slicemsg('*', slotsMultiResp.val.values()[:1]), nil)
 				}
 				return slotsMultiResp
 			},
@@ -10814,7 +11292,7 @@ func TestClusterClient_Refresh_MissingSlotsForReplicas_Do(t *testing.T) {
 	replicaNodeConn := &mockConn{
 		DoOverride: map[string]func(cmd Completed) RedisResult{
 			"GET K1{d}": func(cmd Completed) RedisResult {
-				return newResult(strmsg('+', "GET K1{d}"), nil)
+				return NewResult(strmsg('+', "GET K1{d}"), nil)
 			},
 		},
 	}
@@ -10856,7 +11334,7 @@ func TestClusterClient_Refresh_MissingSlotsForReplicas_DoMulti(t *testing.T) {
 		DoOverride: map[string]func(cmd Completed) RedisResult{
 			"CLUSTER SLOTS": func(cmd Completed) RedisResult {
 				if atomic.AddInt64(&refresh, 1) == 1 {
-					return newResult(slicemsg('*', slotsMultiResp.val.values()[:1]), nil)
+					return NewResult(slicemsg('*', slotsMultiResp.val.values()[:1]), nil)
 				}
 				return slotsMultiResp
 			},
@@ -10866,7 +11344,7 @@ func TestClusterClient_Refresh_MissingSlotsForReplicas_DoMulti(t *testing.T) {
 		DoMultiFn: func(multi ...Completed) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
@@ -10911,7 +11389,7 @@ func TestClusterClient_Refresh_MissingSlotsForReplicas_DoMultiCache(t *testing.T
 		DoOverride: map[string]func(cmd Completed) RedisResult{
 			"CLUSTER SLOTS": func(cmd Completed) RedisResult {
 				if atomic.AddInt64(&refresh, 1) == 1 {
-					return newResult(slicemsg('*', slotsMultiResp.val.values()[:1]), nil)
+					return NewResult(slicemsg('*', slotsMultiResp.val.values()[:1]), nil)
 				}
 				return slotsMultiResp
 			},
@@ -10921,7 +11399,7 @@ func TestClusterClient_Refresh_MissingSlotsForReplicas_DoMultiCache(t *testing.T
 		DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
 			resps := make([]RedisResult, len(multi))
 			for i, cmd := range multi {
-				resps[i] = newResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
+				resps[i] = NewResult(strmsg('+', strings.Join(cmd.Cmd.Commands(), " ")), nil)
 			}
 			return &redisresults{s: resps}
 		},
@@ -10955,5 +11433,1152 @@ func TestClusterClient_Refresh_MissingSlotsForReplicas_DoMultiCache(t *testing.T
 		if v, err := resp.ToString(); err != nil || v != "GET K1{d}" {
 			t.Fatalf("unexpected response %v %v", v, err)
 		}
+	}
+}
+
+func TestClusterRefreshAutoMaxDelay(t *testing.T) {
+	tests := []struct {
+		conns int
+		want  time.Duration
+	}{
+		{conns: 1, want: time.Second},
+		{conns: 99, want: time.Second},
+		{conns: 100, want: time.Second},
+		{conns: 550, want: 15500 * time.Millisecond},
+		{conns: 1000, want: 30 * time.Second},
+		{conns: 1200, want: 30 * time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%d", tt.conns), func(t *testing.T) {
+			if got := clusterRefreshAutoMaxDelay(tt.conns); got != tt.want {
+				t.Fatalf("got %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestClusterRefreshBatchDelayFromMaxDelay(t *testing.T) {
+	tests := []struct {
+		maxDelay time.Duration
+		want     time.Duration
+	}{
+		{maxDelay: time.Second, want: 0},
+		{maxDelay: 15500 * time.Millisecond, want: 50 * time.Millisecond},
+		{maxDelay: 30 * time.Second, want: 100 * time.Millisecond},
+		{maxDelay: 60 * time.Second, want: 100 * time.Millisecond},
+	}
+	for _, tt := range tests {
+		t.Run(tt.maxDelay.String(), func(t *testing.T) {
+			if got := clusterRefreshBatchDelayFromMaxDelay(tt.maxDelay); got != tt.want {
+				t.Fatalf("got %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestClusterRefreshStartDelayWithinBound(t *testing.T) {
+	maxDelay := 30 * time.Second
+	c := clusterClientWithConnCount(1000)
+	for i := 0; i < 1000; i++ {
+		d := c.clusterRefreshStartDelay()
+		if d < 0 || d >= maxDelay {
+			t.Fatalf("iteration %d: start delay %v out of [0, %v)", i, d, maxDelay)
+		}
+	}
+}
+
+func TestClusterRefreshStartDelayDistributesOverWindow(t *testing.T) {
+	maxDelay := 30 * time.Second
+	c := clusterClientWithConnCount(1000)
+	const N = 10000
+	var sum, min, max time.Duration
+	min = maxDelay
+	for i := 0; i < N; i++ {
+		d := c.clusterRefreshStartDelay()
+		sum += d
+		if d < min {
+			min = d
+		}
+		if d > max {
+			max = d
+		}
+	}
+	avg := sum / N
+	expectedAvg := maxDelay / 2
+	lo := time.Duration(float64(expectedAvg) * 0.9)
+	hi := time.Duration(float64(expectedAvg) * 1.1)
+	if avg < lo || avg > hi {
+		t.Fatalf("avg %v outside expected [%v, %v]", avg, lo, hi)
+	}
+	if min > maxDelay/100 {
+		t.Fatalf("min %v too high, expected near 0", min)
+	}
+	if max < maxDelay*9/10 {
+		t.Fatalf("max %v too low, expected near %v", max, maxDelay)
+	}
+}
+
+func clusterClientWithConnCount(n int) *clusterClient {
+	conns := make(map[string]connrole, n)
+	for i := 0; i < n; i++ {
+		conns[fmt.Sprintf("%d", i)] = connrole{}
+	}
+	return &clusterClient{conns: conns}
+}
+
+func TestClusterClientRefreshClosesConnAddedWhileUnlocked(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+
+	// A MOVED redirection can insert a conn into c.conns while _refresh has
+	// released the read lock. _refresh must close it instead of just dropping it.
+	const redirected = "127.0.0.9:9"
+
+	var clientp atomic.Pointer[clusterClient]
+	var once sync.Once
+	closedCh := make(chan string, 8)
+
+	client, err := newClusterClient(
+		&ClientOption{
+			InitAddress:         []string{"127.0.0.1:0"},
+			SendToReplicas:      func(cmd Completed) bool { return false },
+			EnableReplicaAZInfo: true,
+		},
+		func(dst string, opt *ClientOption) conn {
+			return &mockConn{
+				DoFn:   func(cmd Completed) RedisResult { return slotsResp },
+				AddrFn: func() string { return dst },
+				AZFn: func() string {
+					// AZ() is called after _refresh released the read lock and
+					// before it takes the write lock, so redirect here.
+					if c := clientp.Load(); c != nil {
+						once.Do(func() { c.redirectOrNew(redirected, nil, 0, RedirectMove) })
+					}
+					return "us-west-1a"
+				},
+				CloseFn: func() { closedCh <- dst },
+			}
+		},
+		newRetryer(defaultRetryDelayFn),
+	)
+	if err != nil {
+		t.Fatalf("unexpected err %v", err)
+	}
+	defer client.Close()
+
+	clientp.Store(client)
+
+	if err := client.refresh(context.Background()); err != nil {
+		t.Fatalf("unexpected err %v", err)
+	}
+
+	client.mu.RLock()
+	_, ok := client.conns[redirected]
+	client.mu.RUnlock()
+	if ok {
+		t.Fatalf("%s should have been dropped from conns", redirected)
+	}
+
+	// removes are closed after a 5s delay
+	timeout := time.After(10 * time.Second)
+	for {
+		select {
+		case dst := <-closedCh:
+			if dst == redirected {
+				return
+			}
+		case <-timeout:
+			t.Fatalf("%s was dropped from conns without being closed", redirected)
+		}
+	}
+}
+
+func TestClusterClientRefreshKeepsConnReplacedWhileUnlocked(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+
+	// redirectOrNew can also replace the conn at an unchanged addr while _refresh
+	// has released the read lock. It schedules the conn it replaced for closing,
+	// so the replacement has to survive the refresh.
+	const master = "127.0.0.1:0"
+
+	var clientp atomic.Pointer[clusterClient]
+	var replacement atomic.Value
+	var once sync.Once
+
+	client, err := newClusterClient(
+		&ClientOption{
+			InitAddress:         []string{master},
+			SendToReplicas:      func(cmd Completed) bool { return false },
+			EnableReplicaAZInfo: true,
+		},
+		func(dst string, opt *ClientOption) conn {
+			return &mockConn{
+				DoFn:   func(cmd Completed) RedisResult { return slotsResp },
+				AddrFn: func() string { return dst },
+				AZFn: func() string {
+					if c := clientp.Load(); c != nil {
+						once.Do(func() {
+							replacement.Store(c.redirectOrNew(master, c._pick(0, false), 0, RedirectMove))
+						})
+					}
+					return "us-west-1a"
+				},
+			}
+		},
+		newRetryer(defaultRetryDelayFn),
+	)
+	if err != nil {
+		t.Fatalf("unexpected err %v", err)
+	}
+	defer client.Close()
+
+	clientp.Store(client)
+
+	if err := client.refresh(context.Background()); err != nil {
+		t.Fatalf("unexpected err %v", err)
+	}
+
+	want, _ := replacement.Load().(conn)
+	if want == nil {
+		t.Fatal("redirectOrNew was not called")
+	}
+
+	client.mu.RLock()
+	got := client.conns[master].conn
+	slot := client.wslots[0]
+	client.mu.RUnlock()
+
+	if got != want {
+		t.Fatalf("conns[%s] should hold the replacement conn", master)
+	}
+	if slot != want {
+		t.Fatal("wslots should point at the replacement conn")
+	}
+}
+
+var slotsRespWithExtraReplica = NewResult(slicemsg('*', []RedisMessage{
+	slicemsg('*', []RedisMessage{
+		{typ: ':', intlen: 0},
+		{typ: ':', intlen: 16383},
+		slicemsg('*', []RedisMessage{ // master
+			strmsg('+', "127.0.0.1"),
+			{typ: ':', intlen: 0},
+			strmsg('+', ""),
+		}),
+		slicemsg('*', []RedisMessage{ // replica
+			strmsg('+', "127.0.1.1"),
+			{typ: ':', intlen: 1},
+			strmsg('+', ""),
+		}),
+		slicemsg('*', []RedisMessage{ // replica that only appears on the second refresh
+			strmsg('+', "127.0.0.2"),
+			{typ: ':', intlen: 2},
+			strmsg('+', ""),
+		}),
+	}),
+}), nil)
+
+func TestClusterClientRefreshClosesConnConnectedByAZ(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+
+	// For a node that only appears in the refreshed topology, _refresh carries a conn of
+	// its own and AZ() connects it. If redirectOrNew installs another conn at that addr
+	// while the lock is released, the connected one has to be closed, not just dropped.
+	const added = "127.0.0.2:2"
+
+	var clientp atomic.Pointer[clusterClient]
+	var once sync.Once
+	var extra atomic.Bool
+
+	var mu sync.Mutex
+	var madeForAdded []conn
+	closed := make(map[conn]bool)
+
+	client, err := newClusterClient(
+		&ClientOption{
+			InitAddress:         []string{"127.0.0.1:0"},
+			SendToReplicas:      func(cmd Completed) bool { return false },
+			EnableReplicaAZInfo: true,
+		},
+		func(dst string, opt *ClientOption) conn {
+			m := &mockConn{AddrFn: func() string { return dst }}
+			m.DoFn = func(cmd Completed) RedisResult {
+				if extra.Load() {
+					return slotsRespWithExtraReplica
+				}
+				return slotsResp
+			}
+			m.AZFn = func() string {
+				if dst == added {
+					if c := clientp.Load(); c != nil {
+						once.Do(func() { c.redirectOrNew(added, nil, 0, RedirectMove) })
+					}
+				}
+				return "us-west-1a"
+			}
+			m.CloseFn = func() {
+				mu.Lock()
+				closed[conn(m)] = true
+				mu.Unlock()
+			}
+			if dst == added {
+				mu.Lock()
+				madeForAdded = append(madeForAdded, conn(m))
+				mu.Unlock()
+			}
+			return m
+		},
+		newRetryer(defaultRetryDelayFn),
+	)
+	if err != nil {
+		t.Fatalf("unexpected err %v", err)
+	}
+	defer client.Close()
+
+	clientp.Store(client)
+	extra.Store(true)
+
+	if err := client.refresh(context.Background()); err != nil {
+		t.Fatalf("unexpected err %v", err)
+	}
+
+	mu.Lock()
+	made := append([]conn(nil), madeForAdded...)
+	mu.Unlock()
+	if len(made) < 2 {
+		t.Fatalf("expected _refresh and redirectOrNew to make a conn each for %s, got %d", added, len(made))
+	}
+
+	client.mu.RLock()
+	got := client.conns[added].conn
+	client.mu.RUnlock()
+	if got != made[len(made)-1] {
+		t.Fatalf("conns[%s] should hold the conn redirectOrNew installed", added)
+	}
+
+	// removes are closed after a 5s delay
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		done := closed[made[0]]
+		mu.Unlock()
+		if done {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("the conn AZ() connected was dropped without being closed")
+}
+
+// Tests below cover the fix for valkey-io/valkey-go#59: DoMulti / DoMultiCache
+// must re-pick unfinished commands against the current slot map between retry
+// iterations. Before the fix, a network error on a removed replica caused an
+// unbounded retry loop because retries.m re-buckets under the same dead conn.
+
+func TestClusterDoMultiRepicksAfterReplicaRemoval(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+
+	var primaryCalls, replicaCalls, initCalls int64
+
+	initConn := &mockConn{
+		DoFn: func(cmd Completed) RedisResult {
+			atomic.AddInt64(&initCalls, 1)
+			if strings.Join(cmd.Commands(), " ") == "CLUSTER SLOTS" {
+				return slotsResp
+			}
+			return RedisResult{}
+		},
+	}
+	primaryConn := &mockConn{
+		DoFn: func(cmd Completed) RedisResult {
+			if strings.Join(cmd.Commands(), " ") == "CLUSTER SLOTS" {
+				return slotsResp
+			}
+			return RedisResult{}
+		},
+		DoMultiFn: func(multi ...Completed) *redisresults {
+			atomic.AddInt64(&primaryCalls, 1)
+			out := make([]RedisResult, len(multi))
+			for i := range multi {
+				out[i] = NewResult(strmsg('+', "OK"), nil)
+			}
+			return &redisresults{s: out}
+		},
+	}
+	replicaConn := &mockConn{
+		DoFn: func(cmd Completed) RedisResult {
+			if strings.Join(cmd.Commands(), " ") == "CLUSTER SLOTS" {
+				return slotsResp
+			}
+			return RedisResult{}
+		},
+		DoMultiFn: func(multi ...Completed) *redisresults {
+			atomic.AddInt64(&replicaCalls, 1)
+			out := make([]RedisResult, len(multi))
+			for i := range multi {
+				out[i] = NewErrorResult(errors.New("read: connection reset by peer"))
+			}
+			return &redisresults{s: out}
+		},
+	}
+
+	client, err := newClusterClient(
+		&ClientOption{
+			InitAddress:    []string{":0"},
+			SendToReplicas: func(cmd Completed) bool { return cmd.IsReadOnly() },
+		},
+		func(dst string, opt *ClientOption) conn {
+			switch dst {
+			case "127.0.0.1:0":
+				return primaryConn
+			case "127.0.1.1:1":
+				return replicaConn
+			}
+			return initConn
+		},
+		newRetryer(defaultRetryDelayFn),
+	)
+	if err != nil {
+		t.Fatalf("unexpected err %v", err)
+	}
+	defer client.Close()
+
+	var handlerCalls int64
+	client.retryHandler = &mockRetryHandler{
+		RetryDelayFn: func(int, Completed, error) time.Duration { return time.Microsecond },
+		WaitForRetryFn: func(ctx context.Context, d time.Duration) {
+			atomic.AddInt64(&handlerCalls, 1)
+			// Simulate lazyRefresh convergence: replica is now unreachable in
+			// topology, so rslots for its slots now point at the primary.
+			client.mu.Lock()
+			for i := range client.rslots {
+				if client.rslots[i] != nil {
+					client.rslots[i] = []NodeInfo{{conn: primaryConn, Addr: "127.0.0.1:0"}}
+				}
+			}
+			client.mu.Unlock()
+		},
+	}
+
+	cmd := client.B().Get().Key("test").Build()
+	resps := client.DoMulti(context.Background(), cmd)
+	if len(resps) != 1 {
+		t.Fatalf("unexpected response length %v", len(resps))
+	}
+	if v, err := resps[0].ToString(); err != nil || v != "OK" {
+		t.Fatalf("unexpected response %v %v", v, err)
+	}
+	if got := atomic.LoadInt64(&replicaCalls); got != 1 {
+		t.Fatalf("replica DoMulti calls = %d; want 1", got)
+	}
+	if got := atomic.LoadInt64(&primaryCalls); got != 1 {
+		t.Fatalf("primary DoMulti calls = %d; want 1", got)
+	}
+	if got := atomic.LoadInt64(&handlerCalls); got != 1 {
+		t.Fatalf("retry handler calls = %d; want 1", got)
+	}
+}
+
+func TestClusterDoMultiPreservesAskingBucketing(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+
+	var replicaCalls, primaryCalls, targetCalls int64
+	var targetBatch []string
+	var targetMu sync.Mutex
+
+	primaryConn := &mockConn{
+		DoFn: func(cmd Completed) RedisResult {
+			if strings.Join(cmd.Commands(), " ") == "CLUSTER SLOTS" {
+				return slotsResp
+			}
+			return RedisResult{}
+		},
+		DoMultiFn: func(multi ...Completed) *redisresults {
+			atomic.AddInt64(&primaryCalls, 1)
+			out := make([]RedisResult, len(multi))
+			for i := range multi {
+				out[i] = NewResult(strmsg('+', "primary-ok"), nil)
+			}
+			return &redisresults{s: out}
+		},
+	}
+	replicaConn := &mockConn{
+		DoFn: func(cmd Completed) RedisResult {
+			if strings.Join(cmd.Commands(), " ") == "CLUSTER SLOTS" {
+				return slotsResp
+			}
+			return RedisResult{}
+		},
+		DoMultiFn: func(multi ...Completed) *redisresults {
+			atomic.AddInt64(&replicaCalls, 1)
+			out := make([]RedisResult, len(multi))
+			for i, cm := range multi {
+				if cm.Commands()[0] == "GET" && cm.Commands()[1] == "{t}k1" {
+					out[i] = NewResult(strmsg('-', "ASK 0 127.0.0.99:0"), nil)
+				} else {
+					out[i] = NewErrorResult(errors.New("read: connection reset by peer"))
+				}
+			}
+			return &redisresults{s: out}
+		},
+	}
+	targetConn := &mockConn{
+		DoFn: func(cmd Completed) RedisResult { return RedisResult{} },
+		DoMultiFn: func(multi ...Completed) *redisresults {
+			atomic.AddInt64(&targetCalls, 1)
+			targetMu.Lock()
+			for _, cm := range multi {
+				targetBatch = append(targetBatch, strings.Join(cm.Commands(), " "))
+			}
+			targetMu.Unlock()
+			out := make([]RedisResult, len(multi))
+			for i := range multi {
+				out[i] = NewResult(strmsg('+', "target-ok"), nil)
+			}
+			return &redisresults{s: out}
+		},
+	}
+
+	client, err := newClusterClient(
+		&ClientOption{
+			InitAddress:    []string{":0"},
+			SendToReplicas: func(cmd Completed) bool { return cmd.IsReadOnly() },
+		},
+		func(dst string, opt *ClientOption) conn {
+			switch dst {
+			case "127.0.0.1:0":
+				return primaryConn
+			case "127.0.1.1:1":
+				return replicaConn
+			case "127.0.0.99:0":
+				return targetConn
+			}
+			return &mockConn{
+				DoFn: func(cmd Completed) RedisResult {
+					if strings.Join(cmd.Commands(), " ") == "CLUSTER SLOTS" {
+						return slotsResp
+					}
+					return RedisResult{}
+				},
+			}
+		},
+		newRetryer(defaultRetryDelayFn),
+	)
+	if err != nil {
+		t.Fatalf("unexpected err %v", err)
+	}
+	defer client.Close()
+
+	client.retryHandler = &mockRetryHandler{
+		RetryDelayFn: func(int, Completed, error) time.Duration { return time.Microsecond },
+		WaitForRetryFn: func(ctx context.Context, d time.Duration) {
+			client.mu.Lock()
+			for i := range client.rslots {
+				if client.rslots[i] != nil {
+					client.rslots[i] = []NodeInfo{{conn: primaryConn, Addr: "127.0.0.1:0"}}
+				}
+			}
+			client.mu.Unlock()
+		},
+	}
+
+	// Same hash tag keeps both keys in the same slot so they initially bucket
+	// under the same replica conn.
+	cmd1 := client.B().Get().Key("{t}k1").Build()
+	cmd2 := client.B().Get().Key("{t}k2").Build()
+	resps := client.DoMulti(context.Background(), cmd1, cmd2)
+	if len(resps) != 2 {
+		t.Fatalf("unexpected response length %v", len(resps))
+	}
+	if v, err := resps[0].ToString(); err != nil || v != "target-ok" {
+		t.Fatalf("cmd1 unexpected response %v %v", v, err)
+	}
+	if v, err := resps[1].ToString(); err != nil || v != "primary-ok" {
+		t.Fatalf("cmd2 unexpected response %v %v", v, err)
+	}
+	// The ASK bucket must reach the target conn correctly (its routing is not
+	// touched by rebucketRetries). The net-error cmd must eventually reach
+	// the fresh primary via _pick after rebucketRetries.
+	if got := atomic.LoadInt64(&targetCalls); got != 1 {
+		t.Fatalf("target DoMulti calls = %d; want 1 (ASK bucket must reach target once)", got)
+	}
+	if got := atomic.LoadInt64(&primaryCalls); got == 0 {
+		t.Fatalf("primary DoMulti calls = 0; want > 0 (cmd2 must rebucket to fresh conn)")
+	}
+	if got := atomic.LoadInt64(&replicaCalls); got == 0 {
+		t.Fatalf("replica DoMulti calls = 0; want > 0 (initial batch must reach replica)")
+	}
+	targetMu.Lock()
+	defer targetMu.Unlock()
+	if len(targetBatch) < 2 || targetBatch[0] != "ASKING" || targetBatch[1] != "GET {t}k1" {
+		t.Fatalf("target batch = %v; want [ASKING GET {t}k1 ...]", targetBatch)
+	}
+}
+
+func TestClusterDoMultiCacheRepicksAfterReplicaRemoval(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+
+	var primaryCalls, replicaCalls int64
+
+	primaryConn := &mockConn{
+		DoFn: func(cmd Completed) RedisResult {
+			if strings.Join(cmd.Commands(), " ") == "CLUSTER SLOTS" {
+				return slotsResp
+			}
+			return RedisResult{}
+		},
+		DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
+			atomic.AddInt64(&primaryCalls, 1)
+			out := make([]RedisResult, len(multi))
+			for i := range multi {
+				out[i] = NewResult(strmsg('+', "OK"), nil)
+			}
+			return &redisresults{s: out}
+		},
+	}
+	replicaConn := &mockConn{
+		DoFn: func(cmd Completed) RedisResult {
+			if strings.Join(cmd.Commands(), " ") == "CLUSTER SLOTS" {
+				return slotsResp
+			}
+			return RedisResult{}
+		},
+		DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
+			atomic.AddInt64(&replicaCalls, 1)
+			out := make([]RedisResult, len(multi))
+			for i := range multi {
+				out[i] = NewErrorResult(errors.New("read: connection reset by peer"))
+			}
+			return &redisresults{s: out}
+		},
+	}
+
+	client, err := newClusterClient(
+		&ClientOption{
+			InitAddress:    []string{":0"},
+			SendToReplicas: func(cmd Completed) bool { return cmd.IsReadOnly() },
+		},
+		func(dst string, opt *ClientOption) conn {
+			switch dst {
+			case "127.0.0.1:0":
+				return primaryConn
+			case "127.0.1.1:1":
+				return replicaConn
+			}
+			return &mockConn{
+				DoFn: func(cmd Completed) RedisResult {
+					if strings.Join(cmd.Commands(), " ") == "CLUSTER SLOTS" {
+						return slotsResp
+					}
+					return RedisResult{}
+				},
+			}
+		},
+		newRetryer(defaultRetryDelayFn),
+	)
+	if err != nil {
+		t.Fatalf("unexpected err %v", err)
+	}
+	defer client.Close()
+
+	client.retryHandler = &mockRetryHandler{
+		RetryDelayFn: func(int, Completed, error) time.Duration { return time.Microsecond },
+		WaitForRetryFn: func(ctx context.Context, d time.Duration) {
+			client.mu.Lock()
+			for i := range client.rslots {
+				if client.rslots[i] != nil {
+					client.rslots[i] = []NodeInfo{{conn: primaryConn, Addr: "127.0.0.1:0"}}
+				}
+			}
+			client.mu.Unlock()
+		},
+	}
+
+	cmd := client.B().Get().Key("test").Cache()
+	resps := client.DoMultiCache(context.Background(), CT(cmd, time.Second))
+	if len(resps) != 1 {
+		t.Fatalf("unexpected response length %v", len(resps))
+	}
+	if v, err := resps[0].ToString(); err != nil || v != "OK" {
+		t.Fatalf("unexpected response %v %v", v, err)
+	}
+	if got := atomic.LoadInt64(&replicaCalls); got != 1 {
+		t.Fatalf("replica DoMultiCache calls = %d; want 1", got)
+	}
+	if got := atomic.LoadInt64(&primaryCalls); got != 1 {
+		t.Fatalf("primary DoMultiCache calls = %d; want 1", got)
+	}
+}
+
+// TestClusterDoMultiTransactionNeverGoesToReplica guards against a tempting
+// but wrong simplification: picking a retrying command's new conn with
+// c._pick(cm.Slot(), c.toReplica(cm)) directly in doresultfn, using the
+// failing command's own replica-routing flag, instead of keeping the conn
+// the transaction was already on. _pickMulti always sends a batch
+// containing MULTI/EXEC to the primary (wslots), never a replica, because a
+// transaction cannot reliably run on a replica. If a retryable read inside
+// the transaction fails and is eligible for replica routing, re-picking the
+// whole MULTI..EXEC span with that command's own toReplica flag would send
+// the entire transaction to a replica on retry. doresultfn keeps nc == cc
+// (the conn already in use) for RedirectRetry precisely to avoid this.
+func TestClusterDoMultiTransactionNeverGoesToReplica(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+
+	var primaryCalls, replicaCalls int64
+
+	primaryConn := &mockConn{
+		DoFn: func(cmd Completed) RedisResult {
+			if strings.Join(cmd.Commands(), " ") == "CLUSTER SLOTS" {
+				return slotsResp
+			}
+			return RedisResult{}
+		},
+		DoMultiFn: func(multi ...Completed) *redisresults {
+			n := atomic.AddInt64(&primaryCalls, 1)
+			out := make([]RedisResult, len(multi))
+			for i, cmd := range multi {
+				if n == 1 && strings.Join(cmd.Commands(), " ") == "GET {t}k" {
+					out[i] = NewErrorResult(errors.New("read: connection reset by peer"))
+				} else {
+					out[i] = NewResult(strmsg('+', "OK"), nil)
+				}
+			}
+			return &redisresults{s: out}
+		},
+	}
+	replicaConn := &mockConn{
+		DoFn: func(cmd Completed) RedisResult {
+			if strings.Join(cmd.Commands(), " ") == "CLUSTER SLOTS" {
+				return slotsResp
+			}
+			return RedisResult{}
+		},
+		DoMultiFn: func(multi ...Completed) *redisresults {
+			atomic.AddInt64(&replicaCalls, 1)
+			out := make([]RedisResult, len(multi))
+			for i := range multi {
+				out[i] = NewResult(strmsg('+', "OK"), nil)
+			}
+			return &redisresults{s: out}
+		},
+	}
+
+	client, err := newClusterClient(
+		&ClientOption{
+			InitAddress:    []string{":0"},
+			SendToReplicas: func(cmd Completed) bool { return cmd.IsReadOnly() },
+		},
+		func(dst string, opt *ClientOption) conn {
+			switch dst {
+			case "127.0.0.1:0":
+				return primaryConn
+			case "127.0.1.1:1":
+				return replicaConn
+			}
+			return primaryConn
+		},
+		newRetryer(defaultRetryDelayFn),
+	)
+	if err != nil {
+		t.Fatalf("unexpected err %v", err)
+	}
+	defer client.Close()
+
+	multiCmd := client.B().Multi().Build()
+	getCmd := client.B().Get().Key("{t}k").Build()
+	execCmd := client.B().Exec().Build()
+
+	resps := client.DoMulti(context.Background(), multiCmd, getCmd, execCmd)
+	for i, resp := range resps {
+		if v, err := resp.ToString(); err != nil || v != "OK" {
+			t.Fatalf("unexpected response[%d] %v %v", i, v, err)
+		}
+	}
+	if got := atomic.LoadInt64(&replicaCalls); got != 0 {
+		t.Fatalf("replica DoMulti calls = %d; want 0, transaction must never be sent to a replica", got)
+	}
+	if got := atomic.LoadInt64(&primaryCalls); got != 2 {
+		t.Fatalf("primary DoMulti calls = %d; want 2 (initial send + retry)", got)
+	}
+}
+
+// TestClusterDoMultiTransactionStaysCoherent unit-tests rebucketRetries
+// directly. The DoMulti retry envelope's Redirects branch pre-empts the
+// RetryDelay branch whenever a transaction is detected in retries.m (see the
+// retries.Redirects++ inside doresultfn's transaction insertion), so a
+// natural DoMulti call with a transaction can never reach rebucketRetries.
+// The guard we care about is: if rebucketRetries were ever handed a bucket
+// containing a MULTI..EXEC span, the span moves as a single unit and never
+// splits across two conns.
+func TestClusterDoMultiTransactionStaysCoherent(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+
+	oldConn := &mockConn{DoFn: func(cmd Completed) RedisResult { return RedisResult{} }}
+	newConn := &mockConn{DoFn: func(cmd Completed) RedisResult { return RedisResult{} }}
+
+	client := newRebucketTestClient(t)
+	defer client.Close()
+
+	// Simulate lazyRefresh convergence: every slot now routes to newConn.
+	client.mu.Lock()
+	for i := range client.wslots {
+		client.wslots[i] = newConn
+	}
+	client.mu.Unlock()
+
+	multiCmd := client.B().Multi().Build()
+	setCmd := client.B().Set().Key("{t}k").Value("v").Build()
+	execCmd := client.B().Exec().Build()
+	hgetCmd := client.B().Hget().Key("{t}k").Field("f").Build()
+
+	retries := connretryp.Get(1, 1)
+	defer connretryp.Put(retries)
+	nr := retryp.Get(0, 4)
+	nr.cIndexes = append(nr.cIndexes, 0, 1, 2, 3)
+	nr.commands = append(nr.commands, multiCmd, setCmd, execCmd, hgetCmd)
+	retries.m[oldConn] = nr
+
+	client.rebucketRetries(retries)
+
+	if _, still := retries.m[oldConn]; still {
+		t.Fatalf("oldConn bucket must be drained/removed after rebucket, got %+v", retries.m[oldConn])
+	}
+	moved := retries.m[newConn]
+	if moved == nil {
+		t.Fatalf("newConn bucket missing after rebucket")
+	}
+	if len(moved.commands) != 4 {
+		t.Fatalf("expected 4 cmds on newConn bucket, got %d: %+v", len(moved.commands), moved.commands)
+	}
+	// MULTI, SET, EXEC must be present and contiguous in the moved bucket.
+	mi, si, ei := -1, -1, -1
+	for i, cm := range moved.commands {
+		switch strings.Join(cm.Commands(), " ") {
+		case "MULTI":
+			mi = i
+		case "SET {t}k v":
+			si = i
+		case "EXEC":
+			ei = i
+		}
+	}
+	if !(mi >= 0 && si == mi+1 && ei == si+1) {
+		t.Fatalf("transaction span not contiguous MULTI/SET/EXEC in moved bucket: %+v", moved.commands)
+	}
+	// cIndexes must be preserved: MULTI kept its original batch index 0, SET 1, EXEC 2.
+	if moved.cIndexes[mi] != 0 || moved.cIndexes[si] != 1 || moved.cIndexes[ei] != 2 {
+		t.Fatalf("cIndexes not preserved for transaction span: %+v", moved.cIndexes)
+	}
+}
+
+// newRebucketTestClient builds a cluster client whose slot map every test
+// below can rewrite directly. Like TestClusterDoMultiTransactionStaysCoherent,
+// these unit-test rebucketRetries / rebucketRetriesCache directly, since a
+// natural DoMulti call with a transaction never reaches rebucketRetries.
+func newRebucketTestClient(t *testing.T) *clusterClient {
+	t.Helper()
+	client, err := newClusterClient(
+		&ClientOption{InitAddress: []string{":0"}},
+		func(dst string, opt *ClientOption) conn {
+			return &mockConn{
+				DoFn: func(cmd Completed) RedisResult {
+					if strings.Join(cmd.Commands(), " ") == "CLUSTER SLOTS" {
+						return slotsResp
+					}
+					return RedisResult{}
+				},
+			}
+		},
+		newRetryer(defaultRetryDelayFn),
+	)
+	if err != nil {
+		t.Fatalf("unexpected err %v", err)
+	}
+	return client
+}
+
+// TestClusterRebucketRetriesSpanStaysWhenSlotUnchanged covers the span branch
+// where _pick returns the conn the span is already on, so it stays put.
+func TestClusterRebucketRetriesSpanStaysWhenSlotUnchanged(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	client := newRebucketTestClient(t)
+	defer client.Close()
+
+	oldConn := &mockConn{DoFn: func(cmd Completed) RedisResult { return RedisResult{} }}
+	// The span's slot still maps to oldConn: _pick(spanSlot, false) == oldConn.
+	client.mu.Lock()
+	for i := range client.wslots {
+		client.wslots[i] = oldConn
+	}
+	client.mu.Unlock()
+
+	retries := connretryp.Get(1, 1)
+	defer connretryp.Put(retries)
+	nr := retryp.Get(0, 3)
+	nr.cIndexes = append(nr.cIndexes, 0, 1, 2)
+	nr.commands = append(nr.commands, client.B().Multi().Build(), client.B().Set().Key("{t}k").Value("v").Build(), client.B().Exec().Build())
+	retries.m[oldConn] = nr
+
+	client.rebucketRetries(retries)
+
+	kept := retries.m[oldConn]
+	if kept == nil || len(kept.commands) != 3 {
+		t.Fatalf("span should stay on oldConn intact, got %+v", retries.m)
+	}
+	if len(retries.m) != 1 {
+		t.Fatalf("no new bucket expected, got %d buckets", len(retries.m))
+	}
+}
+
+// TestClusterRebucketRetriesSpanStaysWhenSlotUnmapped covers the span branch
+// where _pick returns nil (slot has no primary conn) and the span falls back
+// to oldConn.
+func TestClusterRebucketRetriesSpanStaysWhenSlotUnmapped(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	client := newRebucketTestClient(t)
+	defer client.Close()
+
+	oldConn := &mockConn{DoFn: func(cmd Completed) RedisResult { return RedisResult{} }}
+	// Every slot is unmapped: _pick(spanSlot, false) == nil.
+	client.mu.Lock()
+	for i := range client.wslots {
+		client.wslots[i] = nil
+	}
+	client.mu.Unlock()
+
+	retries := connretryp.Get(1, 1)
+	defer connretryp.Put(retries)
+	nr := retryp.Get(0, 3)
+	nr.cIndexes = append(nr.cIndexes, 0, 1, 2)
+	nr.commands = append(nr.commands, client.B().Multi().Build(), client.B().Set().Key("{t}k").Value("v").Build(), client.B().Exec().Build())
+	retries.m[oldConn] = nr
+
+	client.rebucketRetries(retries)
+
+	kept := retries.m[oldConn]
+	if kept == nil || len(kept.commands) != 3 {
+		t.Fatalf("span should stay on oldConn when slot is unmapped, got %+v", retries.m)
+	}
+	if len(retries.m) != 1 {
+		t.Fatalf("no new bucket expected, got %d buckets", len(retries.m))
+	}
+}
+
+// TestClusterRebucketRetriesPartialSpanWithoutExec covers the j == n fallback:
+// a MULTI with no matching EXEC (a partial span) runs to the end of the bucket
+// and still moves as a single unit.
+func TestClusterRebucketRetriesPartialSpanWithoutExec(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	client := newRebucketTestClient(t)
+	defer client.Close()
+
+	oldConn := &mockConn{DoFn: func(cmd Completed) RedisResult { return RedisResult{} }}
+	newConn := &mockConn{DoFn: func(cmd Completed) RedisResult { return RedisResult{} }}
+	client.mu.Lock()
+	for i := range client.wslots {
+		client.wslots[i] = newConn
+	}
+	client.mu.Unlock()
+
+	// MULTI + SET, no EXEC: the span has no matching EXEC and runs to the end.
+	retries := connretryp.Get(1, 1)
+	defer connretryp.Put(retries)
+	nr := retryp.Get(0, 2)
+	nr.cIndexes = append(nr.cIndexes, 0, 1)
+	nr.commands = append(nr.commands, client.B().Multi().Build(), client.B().Set().Key("{t}k").Value("v").Build())
+	retries.m[oldConn] = nr
+
+	client.rebucketRetries(retries)
+
+	if _, still := retries.m[oldConn]; still {
+		t.Fatalf("oldConn bucket must be drained, got %+v", retries.m[oldConn])
+	}
+	moved := retries.m[newConn]
+	if moved == nil || len(moved.commands) != 2 {
+		t.Fatalf("partial span should move to newConn intact, got %+v", retries.m)
+	}
+	if strings.Join(moved.commands[0].Commands(), " ") != "MULTI" || moved.cIndexes[0] != 0 || moved.cIndexes[1] != 1 {
+		t.Fatalf("partial span not preserved contiguously: %+v", moved.commands)
+	}
+}
+
+// TestClusterRebucketRetriesAskOnlyBucket covers the len(nr.commands) == 0
+// continue: a bucket that holds only ASK-redirected commands is skipped and
+// left untouched.
+func TestClusterRebucketRetriesAskOnlyBucket(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	client := newRebucketTestClient(t)
+	defer client.Close()
+
+	askConn := &mockConn{DoFn: func(cmd Completed) RedisResult { return RedisResult{} }}
+
+	retries := connretryp.Get(1, 1)
+	defer connretryp.Put(retries)
+	nr := retryp.Get(0, 1)
+	// Only ASK entries, no normal commands.
+	nr.aIndexes = append(nr.aIndexes, 0)
+	nr.cAskings = append(nr.cAskings, client.B().Get().Key("{t}k").Build())
+	retries.m[askConn] = nr
+
+	client.rebucketRetries(retries)
+
+	kept := retries.m[askConn]
+	if kept == nil || len(kept.cAskings) != 1 {
+		t.Fatalf("ASK-only bucket must be left untouched, got %+v", retries.m)
+	}
+}
+
+// TestClusterRebucketRetriesCacheAskOnlyBucket covers the same
+// len(nr.commands) == 0 continue in the DoMultiCache path.
+func TestClusterRebucketRetriesCacheAskOnlyBucket(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	client := newRebucketTestClient(t)
+	defer client.Close()
+
+	askConn := &mockConn{DoFn: func(cmd Completed) RedisResult { return RedisResult{} }}
+
+	retries := connretrycachep.Get(1, 1)
+	defer connretrycachep.Put(retries)
+	nr := retrycachep.Get(0, 1)
+	nr.aIndexes = append(nr.aIndexes, 0)
+	nr.cAskings = append(nr.cAskings, CT(client.B().Get().Key("{t}k").Cache(), time.Second))
+	retries.m[askConn] = nr
+
+	client.rebucketRetriesCache(retries)
+
+	kept := retries.m[askConn]
+	if kept == nil || len(kept.cAskings) != 1 {
+		t.Fatalf("ASK-only cache bucket must be left untouched, got %+v", retries.m)
+	}
+}
+
+// TestClusterRebucketRetriesKeylessConsolidates verifies that several keyless
+// commands in one bucket re-pick onto a single conn instead of fanning out
+// across the arbitrary conns _pick(InitSlot) would otherwise return.
+func TestClusterRebucketRetriesKeylessConsolidates(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	client := newRebucketTestClient(t)
+	defer client.Close()
+
+	// Three live conns to choose from; oldConn is not among them, so the
+	// keyless commands must move. Without consolidation each could land on a
+	// different one of the three.
+	cA := &mockConn{DoFn: func(cmd Completed) RedisResult { return RedisResult{} }}
+	cB := &mockConn{DoFn: func(cmd Completed) RedisResult { return RedisResult{} }}
+	cC := &mockConn{DoFn: func(cmd Completed) RedisResult { return RedisResult{} }}
+	client.mu.Lock()
+	client.conns = map[string]connrole{"a": {conn: cA}, "b": {conn: cB}, "c": {conn: cC}}
+	client.mu.Unlock()
+
+	oldConn := &mockConn{DoFn: func(cmd Completed) RedisResult { return RedisResult{} }}
+	retries := connretryp.Get(1, 1)
+	defer connretryp.Put(retries)
+	nr := retryp.Get(0, 3)
+	nr.cIndexes = append(nr.cIndexes, 0, 1, 2)
+	nr.commands = append(nr.commands, client.B().Ping().Build(), client.B().Ping().Build(), client.B().Ping().Build())
+	retries.m[oldConn] = nr
+
+	client.rebucketRetries(retries)
+
+	if _, still := retries.m[oldConn]; still {
+		t.Fatalf("oldConn bucket must be drained, got %+v", retries.m[oldConn])
+	}
+	if len(retries.m) != 1 {
+		t.Fatalf("keyless commands must consolidate onto one conn, got %d buckets", len(retries.m))
+	}
+	for _, bucket := range retries.m {
+		if len(bucket.commands) != 3 {
+			t.Fatalf("expected all 3 keyless commands on one conn, got %d", len(bucket.commands))
+		}
+	}
+}
+
+// slotsRespFailedOver is slotsResp after a failover: the two nodes swap roles.
+var slotsRespFailedOver = NewResult(slicemsg('*', []RedisMessage{
+	slicemsg('*', []RedisMessage{
+		{typ: ':', intlen: 0},
+		{typ: ':', intlen: 16383},
+		slicemsg('*', []RedisMessage{ // master
+			strmsg('+', "127.0.1.1"),
+			{typ: ':', intlen: 1},
+			strmsg('+', ""),
+		}),
+		slicemsg('*', []RedisMessage{ // replica
+			strmsg('+', "127.0.0.1"),
+			{typ: ':', intlen: 0},
+			strmsg('+', ""),
+		}),
+	}),
+}), nil)
+
+func TestClusterClientSendToReplicasConnsSurviveFailover(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+
+	// Refresh reuses conns across topology changes, so after a failover the demoted primary is reached as a replica
+	// over the conn it was dialed with as a primary. That conn must have issued READONLY, or the replica answers every
+	// read with MOVED and, since refresh keeps reusing it, the client never recovers. Conns that redirectOrNew dials
+	// are reused the same way.
+	const oldPrimary, oldReplica, redirected = "127.0.0.1:0", "127.0.1.1:1", "127.0.9.1:0"
+
+	var failedOver atomic.Bool
+	var mu sync.Mutex
+	readonly := map[conn]bool{}
+
+	client, err := newClusterClient(
+		&ClientOption{
+			InitAddress:    []string{oldPrimary},
+			SendToReplicas: func(cmd Completed) bool { return cmd.IsReadOnly() },
+		},
+		func(dst string, opt *ClientOption) conn {
+			m := &mockConn{
+				DoFn: func(cmd Completed) RedisResult {
+					if failedOver.Load() {
+						return slotsRespFailedOver
+					}
+					return slotsResp
+				},
+				AddrFn: func() string { return dst },
+			}
+			mu.Lock()
+			readonly[m] = opt.ReplicaOnly
+			mu.Unlock()
+			return m
+		},
+		newRetryer(defaultRetryDelayFn),
+	)
+	if err != nil {
+		t.Fatalf("unexpected err %v", err)
+	}
+	defer client.Close()
+
+	client.mu.RLock()
+	demoted := client.conns[oldPrimary].conn
+	promoted := client.conns[oldReplica].conn
+	client.mu.RUnlock()
+
+	failedOver.Store(true)
+	if err := client.refresh(context.Background()); err != nil {
+		t.Fatalf("unexpected err %v", err)
+	}
+
+	client.mu.RLock()
+	write := client.wslots[0]
+	reads := client.rslots[0]
+	client.mu.RUnlock()
+	if write != promoted {
+		t.Fatal("writes should go to the promoted replica over its existing conn")
+	}
+	if len(reads) != 1 || reads[0].Addr != oldPrimary || reads[0].conn != demoted {
+		t.Fatalf("reads should go to the demoted primary over its existing conn, got %v", reads)
+	}
+
+	redirect := client.redirectOrNew(redirected, nil, 0, RedirectMove)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !readonly[demoted] {
+		t.Fatal("the demoted primary's conn should have been dialed with READONLY")
+	}
+	if !readonly[redirect] {
+		t.Fatal("a conn dialed by redirectOrNew should be dialed with READONLY")
 	}
 }

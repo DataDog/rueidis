@@ -1702,6 +1702,42 @@
     "since": "8.0.0",
     "group": "cluster"
   },
+  "CLUSTERSCAN": {
+    "summary": "Incrementally iterate the keys space in a cluster",
+    "complexity": "O(N)",
+    "arguments": [
+      {
+        "name": "cursor",
+        "type": "string"
+      },
+      {
+        "command": "MATCH",
+        "name": "pattern",
+        "type": "pattern",
+        "optional": true
+      },
+      {
+        "command": "COUNT",
+        "name": "count",
+        "type": "integer",
+        "optional": true
+      },
+      {
+        "command": "TYPE",
+        "name": "type",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "command": "SLOT",
+        "name": "slot",
+        "type": "integer",
+        "optional": true
+      }
+    ],
+    "since": "9.1.0",
+    "group": "cluster"
+  },
   "COMMAND COUNT": {
     "summary": "Get total number of Redis commands",
     "complexity": "O(1)",
@@ -2416,6 +2452,37 @@
   },
   "FUNCTION STATS": {
     "group": "scripting"
+  },
+  "GCRA": {
+    "summary": "Rate limit via GCRA (Generic Cell Rate Algorithm).",
+    "complexity": "O(1)",
+    "arguments": [
+      {
+        "name": "key",
+        "type": "key",
+        "key_spec_index": 0
+      },
+      {
+        "name": "max-burst",
+        "type": "integer"
+      },
+      {
+        "name": "tokens-per-period",
+        "type": "integer"
+      },
+      {
+        "name": "period",
+        "type": "double"
+      },
+      {
+        "name": "count",
+        "type": "integer",
+        "token": "TOKENS",
+        "optional": true
+      }
+    ],
+    "since": "8.8.0",
+    "group": "rate_limit"
   },
   "GEOADD": {
     "summary": "Add one or more geospatial items in the geospatial index represented using a sorted set",
@@ -7248,6 +7315,76 @@
     "since": "5.0.0",
     "group": "stream"
   },
+  "XNACK": {
+    "summary": "Releases claimed messages back to the group's PEL without acknowledging them, making them available for re-delivery.",
+    "complexity": "O(1) for each message ID processed.",
+    "arguments": [
+      {
+        "name": "key",
+        "type": "key",
+        "key_spec_index": 0
+      },
+      {
+        "name": "group",
+        "type": "string"
+      },
+      {
+        "name": "mode",
+        "type": "oneof",
+        "arguments": [
+          {
+            "name": "silent",
+            "type": "pure-token",
+            "token": "SILENT"
+          },
+          {
+            "name": "fail",
+            "type": "pure-token",
+            "token": "FAIL"
+          },
+          {
+            "name": "fatal",
+            "type": "pure-token",
+            "token": "FATAL"
+          }
+        ]
+      },
+      {
+        "name": "ids",
+        "type": "block",
+        "arguments": [
+          {
+            "name": "ids",
+            "type": "pure-token",
+            "token": "IDS"
+          },
+          {
+            "name": "numids",
+            "type": "integer"
+          },
+          {
+            "name": "id",
+            "type": "string",
+            "multiple": true
+          }
+        ]
+      },
+      {
+        "name": "count",
+        "type": "integer",
+        "token": "RETRYCOUNT",
+        "optional": true
+      },
+      {
+        "name": "force",
+        "type": "pure-token",
+        "token": "FORCE",
+        "optional": true
+      }
+    ],
+    "since": "8.8.0",
+    "group": "stream"
+  },
   "XPENDING": {
     "summary": "Return information and entries from a stream consumer group pending entries list, that are messages fetched but never acknowledged.",
     "complexity": "O(N) with N being the number of elements returned, so asking for a small fixed number of entries per call is O(1). O(M), where M is the total number of entries scanned when used with the IDLE filter. When the command returns just the summary and the list of consumers is small, it runs in O(1) time; otherwise, an additional O(N) time for iterating every consumer.",
@@ -7710,7 +7847,8 @@
         "enum": [
           "SUM",
           "MIN",
-          "MAX"
+          "MAX",
+          "COUNT"
         ],
         "optional": true
       },
@@ -7780,7 +7918,8 @@
         "enum": [
           "SUM",
           "MIN",
-          "MAX"
+          "MAX",
+          "COUNT"
         ],
         "optional": true
       }
@@ -7930,12 +8069,36 @@
         "type": "key"
       },
       {
-        "name": "min",
-        "type": "string"
-      },
-      {
-        "name": "max",
-        "type": "string"
+        "name": "range",
+        "type": "oneof",
+        "arguments": [
+          {
+            "type": "block",
+            "arguments": [
+              {
+                "name": "min",
+                "type": "string"
+              },
+              {
+                "name": "max",
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "type": "block",
+            "arguments": [
+              {
+                "name": "start",
+                "type": "string"
+              },
+              {
+                "name": "stop",
+                "type": "string"
+              }
+            ]
+          }
+        ]
       },
       {
         "name": "sortby",
@@ -8063,12 +8226,36 @@
         "type": "key"
       },
       {
-        "name": "min",
-        "type": "string"
-      },
-      {
-        "name": "max",
-        "type": "string"
+        "name": "range",
+        "type": "oneof",
+        "arguments": [
+          {
+            "type": "block",
+            "arguments": [
+              {
+                "name": "min",
+                "type": "string"
+              },
+              {
+                "name": "max",
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "type": "block",
+            "arguments": [
+              {
+                "name": "start",
+                "type": "string"
+              },
+              {
+                "name": "stop",
+                "type": "string"
+              }
+            ]
+          }
+        ]
       },
       {
         "name": "sortby",
@@ -8397,7 +8584,8 @@
         "enum": [
           "SUM",
           "MIN",
-          "MAX"
+          "MAX",
+          "COUNT"
         ],
         "optional": true
       },
@@ -8444,12 +8632,82 @@
         "enum": [
           "SUM",
           "MIN",
-          "MAX"
+          "MAX",
+          "COUNT"
         ],
         "optional": true
       }
     ],
     "since": "2.0.0",
     "group": "sorted_set"
+  },
+   "INCREX": {
+    "summary": "Increments or decrements the numeric value stored at key by the specified amount, with optional upper/lower bounds and expiration control, in a single atomic operation",
+    "complexity": "O(1)",
+    "arguments": [
+      {
+        "name": "key",
+        "type": "key"
+      },
+      {
+        "name": "by",
+        "type": "oneof",
+        "optional": true,
+        "arguments": [
+          {
+            "name": "byfloat",
+            "type": "double",
+            "token": "BYFLOAT"
+          },
+          {
+            "name": "byint",
+            "type": "integer",
+            "token": "BYINT"
+          }
+        ]
+      },
+      {
+        "name": "lbound",
+        "type": "double",
+        "token": "LBOUND",
+        "optional": true
+      },
+      {
+        "name": "ubound",
+        "type": "double",
+        "token": "UBOUND",
+        "optional": true
+      },
+      {
+        "name": "saturate",
+        "type": "enum",
+        "enum": [
+          "SATURATE"
+        ],
+        "optional": true
+      },
+      {
+        "name": "expiration",
+        "type": "enum",
+        "enum": [
+          "EX seconds",
+          "PX milliseconds",
+          "EXAT timestamp",
+          "PXAT milliseconds-timestamp",
+          "PERSIST"
+        ],
+        "optional": true
+      },
+      {
+        "name": "enx",
+        "type": "enum",
+        "enum": [
+          "ENX"
+        ],
+        "optional": true
+      }
+    ],
+    "since": "8.8.0",
+    "group": "string"
   }
 }

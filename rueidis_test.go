@@ -267,6 +267,43 @@ func TestNewClusterClientError(t *testing.T) {
 	})
 }
 
+func TestFallBackSingleClientErrorReturnsUntypedNil(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	done := make(chan struct{})
+	go func() {
+		mock, err := accept(t, ln)
+		if err != nil {
+			return
+		}
+		mock.Expect("READONLY").ReplyString("OK")
+		mock.Expect("CLIENT", "SETINFO", "LIB-NAME", LibName).
+			ReplyError("UNKNOWN COMMAND")
+		mock.Expect("CLIENT", "SETINFO", "LIB-VER", LibVer).
+			ReplyError("UNKNOWN COMMAND")
+		mock.Expect("CLUSTER", "SLOTS").Reply(strmsg('-', "ERR This instance has cluster support disabled"))
+		mock.Close()
+		close(done)
+	}()
+
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	client, err := NewClient(ClientOption{
+		InitAddress: []string{"127.0.0.1:" + port},
+		ReplicaOnly: true,
+	})
+	if !errors.Is(err, ErrReplicaOnlyNotSupported) {
+		t.Fatalf("unexpected error %v", err)
+	}
+	if client != nil {
+		t.Fatalf("expected an untyped nil Client, got %#v", client)
+	}
+	<-done
+}
+
 func TestFallBackSingleClient(t *testing.T) {
 	defer ShouldNotLeak(SetupLeakDetection())
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -302,6 +339,46 @@ func TestFallBackSingleClient(t *testing.T) {
 	}
 	client.Close()
 	<-done
+}
+
+func TestNewClientReturnsUntypedNilOnDialError(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unreachable := ln.Addr().String()
+	ln.Close()
+
+	dialer := net.Dialer{Timeout: time.Second / 10}
+	for name, option := range map[string]ClientOption{
+		"standalone with replicas": {
+			InitAddress:    []string{unreachable},
+			Standalone:     StandaloneOption{ReplicaAddress: []string{unreachable}},
+			SendToReplicas: func(cmd Completed) bool { return cmd.IsReadOnly() },
+			Dialer:         dialer,
+		},
+		"standalone with redirect": {
+			InitAddress: []string{unreachable},
+			Standalone:  StandaloneOption{EnableRedirect: true},
+			Dialer:      dialer,
+		},
+		"sentinel": {
+			InitAddress: []string{unreachable},
+			Sentinel:    SentinelOption{MasterSet: "mymaster"},
+			Dialer:      dialer,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, err := NewClient(option)
+			if err == nil {
+				t.Fatal("expected a dial error")
+			}
+			if client != nil {
+				t.Fatalf("expected an untyped nil Client, got %#v", client)
+			}
+		})
+	}
 }
 
 func TestForceSingleClientInitialDialError(t *testing.T) {
@@ -555,6 +632,32 @@ func TestNewClientMaxMultiplex(t *testing.T) {
 	})
 	if err != ErrWrongPipelineMultiplex {
 		t.Fatalf("unexpected error %v", err)
+	}
+}
+
+func TestNewClientFlushStrategies(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	for _, c := range []struct {
+		name          string
+		maxFlushDelay time.Duration
+		yield         bool
+		want          error
+	}{
+		{name: "both", maxFlushDelay: 20 * time.Microsecond, yield: true, want: ErrMaxFlushDelayWithYieldBeforeFlush},
+		{name: "MaxFlushDelay only", maxFlushDelay: 20 * time.Microsecond, want: ErrNoAddr},
+		{name: "YieldBeforeFlush only", yield: true, want: ErrNoAddr},
+		{name: "negative MaxFlushDelay is no delay", maxFlushDelay: -1, yield: true, want: ErrNoAddr},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := NewClient(ClientOption{
+				InitAddress:      []string{},
+				MaxFlushDelay:    c.maxFlushDelay,
+				YieldBeforeFlush: c.yield,
+			})
+			if !errors.Is(err, c.want) {
+				t.Fatalf("expected %v, got %v", c.want, err)
+			}
+		})
 	}
 }
 

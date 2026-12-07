@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"reflect"
 	"runtime"
 	"strconv"
 	"sync"
@@ -211,7 +212,7 @@ func TestMuxReuseWire(t *testing.T) {
 		m, checkClean := setupMux([]*mockWire{
 			{
 				DoFn: func(cmd Completed) RedisResult {
-					return newResult(strmsg('+', "PONG"), nil)
+					return NewResult(strmsg('+', "PONG"), nil)
 				},
 			},
 		})
@@ -234,7 +235,7 @@ func TestMuxReuseWire(t *testing.T) {
 			},
 			{
 				DoFn: func(cmd Completed) RedisResult {
-					return newResult(strmsg('+', "ACQUIRED"), nil)
+					return NewResult(strmsg('+', "ACQUIRED"), nil)
 				},
 			},
 			{
@@ -271,7 +272,7 @@ func TestMuxReuseWire(t *testing.T) {
 			t.Fatalf("unexpected response %v", val)
 		}
 
-		response <- newResult(strmsg('+', "BLOCK_RESPONSE"), nil)
+		response <- NewResult(strmsg('+', "BLOCK_RESPONSE"), nil)
 		<-blocking
 	})
 
@@ -282,12 +283,12 @@ func TestMuxReuseWire(t *testing.T) {
 			{
 				// leave first wire for pipeline calls
 				DoFn: func(cmd Completed) RedisResult {
-					return newResult(strmsg('+', "PIPELINED"), nil)
+					return NewResult(strmsg('+', "PIPELINED"), nil)
 				},
 			},
 			{
 				DoFn: func(cmd Completed) RedisResult {
-					return newResult(strmsg('+', "ACQUIRED"), nil)
+					return NewResult(strmsg('+', "ACQUIRED"), nil)
 				},
 			},
 			{
@@ -332,7 +333,7 @@ func TestMuxReuseWire(t *testing.T) {
 			t.Fatalf("unexpected response %v", val)
 		}
 
-		response <- newResult(strmsg('+', "BLOCK_RESPONSE"), nil)
+		response <- NewResult(strmsg('+', "BLOCK_RESPONSE"), nil)
 		<-blocking
 	})
 
@@ -343,12 +344,12 @@ func TestMuxReuseWire(t *testing.T) {
 			{
 				// leave first wire for pipeline calls
 				DoMultiFn: func(cmd ...Completed) *redisresults {
-					return &redisresults{s: []RedisResult{newResult(strmsg('+', "PIPELINED"), nil)}}
+					return &redisresults{s: []RedisResult{NewResult(strmsg('+', "PIPELINED"), nil)}}
 				},
 			},
 			{
 				DoMultiFn: func(cmd ...Completed) *redisresults {
-					return &redisresults{s: []RedisResult{newResult(strmsg('+', "ACQUIRED"), nil)}}
+					return &redisresults{s: []RedisResult{NewResult(strmsg('+', "ACQUIRED"), nil)}}
 				},
 			},
 			{
@@ -393,7 +394,7 @@ func TestMuxReuseWire(t *testing.T) {
 			t.Fatalf("unexpected response %v", val)
 		}
 
-		response <- newResult(strmsg('+', "BLOCK_RESPONSE"), nil)
+		response <- NewResult(strmsg('+', "BLOCK_RESPONSE"), nil)
 		<-blocking
 	})
 
@@ -406,7 +407,7 @@ func TestMuxReuseWire(t *testing.T) {
 			},
 			{
 				DoMultiFn: func(cmd ...Completed) *redisresults {
-					return &redisresults{s: []RedisResult{newResult(strmsg('+', "ACQUIRED"), nil)}}
+					return &redisresults{s: []RedisResult{NewResult(strmsg('+', "ACQUIRED"), nil)}}
 				},
 			},
 			{
@@ -443,7 +444,7 @@ func TestMuxReuseWire(t *testing.T) {
 			t.Fatalf("unexpected response %v", val)
 		}
 
-		response <- newResult(strmsg('+', "BLOCK_RESPONSE"), nil)
+		response <- NewResult(strmsg('+', "BLOCK_RESPONSE"), nil)
 		<-blocking
 	})
 
@@ -493,7 +494,7 @@ func TestMuxReuseWire(t *testing.T) {
 					got := cmd.Commands()
 					if len(got) == 3 && got[0] == "CLIENT" && got[1] == "TRACKING" && got[2] == "OFF" {
 						trackingOffCalls++
-						return newResult(strmsg('+', "OK"), nil)
+						return NewResult(strmsg('+', "OK"), nil)
 					}
 					t.Fatalf("unexpected command: %v", got)
 					return RedisResult{}
@@ -535,7 +536,7 @@ func TestMuxReuseWire(t *testing.T) {
 				},
 				DoFn: func(cmd Completed) RedisResult {
 					doCalled = true
-					return newResult(strmsg('+', "OK"), nil)
+					return NewResult(strmsg('+', "OK"), nil)
 				},
 			},
 		})
@@ -628,7 +629,7 @@ func TestMuxDelegation(t *testing.T) {
 		m, checkClean := setupMux([]*mockWire{
 			{
 				DoFn: func(cmd Completed) RedisResult {
-					return newErrResult(context.DeadlineExceeded)
+					return NewErrorResult(context.DeadlineExceeded)
 				},
 				ErrorFn: func() error {
 					return context.DeadlineExceeded
@@ -639,7 +640,7 @@ func TestMuxDelegation(t *testing.T) {
 					if cmd.Commands()[0] != "READONLY_COMMAND" {
 						t.Fatalf("command should be READONLY_COMMAND")
 					}
-					return newResult(strmsg('+', "READONLY_COMMAND_RESPONSE"), nil)
+					return NewResult(strmsg('+', "READONLY_COMMAND_RESPONSE"), nil)
 				},
 			},
 		})
@@ -659,7 +660,7 @@ func TestMuxDelegation(t *testing.T) {
 		m, checkClean := setupMux([]*mockWire{
 			{
 				DoStreamFn: func(pool *pool, cmd Completed) RedisResultStream {
-					return RedisResultStream{e: errors.New(cmd.Commands()[0])}
+					return NewErrorResultStream(errors.New(cmd.Commands()[0]))
 				},
 			},
 		})
@@ -674,7 +675,7 @@ func TestMuxDelegation(t *testing.T) {
 		m, checkClean := setupMux([]*mockWire{
 			{
 				DoMultiFn: func(multi ...Completed) *redisresults {
-					return &redisresults{s: []RedisResult{newErrResult(context.DeadlineExceeded)}}
+					return &redisresults{s: []RedisResult{NewErrorResult(context.DeadlineExceeded)}}
 				},
 				ErrorFn: func() error {
 					return context.DeadlineExceeded
@@ -682,7 +683,7 @@ func TestMuxDelegation(t *testing.T) {
 			},
 			{
 				DoMultiFn: func(multi ...Completed) *redisresults {
-					return &redisresults{s: []RedisResult{newResult(strmsg('+', "MULTI_COMMANDS_RESPONSE"), nil)}}
+					return &redisresults{s: []RedisResult{NewResult(strmsg('+', "MULTI_COMMANDS_RESPONSE"), nil)}}
 				},
 			},
 		})
@@ -717,7 +718,7 @@ func TestMuxDelegation(t *testing.T) {
 		m, checkClean := setupMux([]*mockWire{
 			{
 				DoCacheFn: func(cmd Cacheable, ttl time.Duration) RedisResult {
-					return newErrResult(context.DeadlineExceeded)
+					return NewErrorResult(context.DeadlineExceeded)
 				},
 				ErrorFn: func() error {
 					return context.DeadlineExceeded
@@ -725,7 +726,7 @@ func TestMuxDelegation(t *testing.T) {
 			},
 			{
 				DoCacheFn: func(cmd Cacheable, ttl time.Duration) RedisResult {
-					return newResult(strmsg('+', "READONLY_COMMAND_RESPONSE"), nil)
+					return NewResult(strmsg('+', "READONLY_COMMAND_RESPONSE"), nil)
 				},
 			},
 		})
@@ -745,7 +746,7 @@ func TestMuxDelegation(t *testing.T) {
 		m, checkClean := setupMux([]*mockWire{
 			{
 				DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
-					return &redisresults{s: []RedisResult{newErrResult(context.DeadlineExceeded)}}
+					return &redisresults{s: []RedisResult{NewErrorResult(context.DeadlineExceeded)}}
 				},
 				ErrorFn: func() error {
 					return context.DeadlineExceeded
@@ -753,7 +754,7 @@ func TestMuxDelegation(t *testing.T) {
 			},
 			{
 				DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
-					return &redisresults{s: []RedisResult{newResult(strmsg('+', "MULTI_COMMANDS_RESPONSE"), nil)}}
+					return &redisresults{s: []RedisResult{NewResult(strmsg('+', "MULTI_COMMANDS_RESPONSE"), nil)}}
 				},
 			},
 		})
@@ -779,9 +780,9 @@ func TestMuxDelegation(t *testing.T) {
 					result := make([]RedisResult, len(multi))
 					for j, cmd := range multi {
 						if s := cmd.Cmd.Slot() & uint16(len(wires)-1); s != idx {
-							result[j] = newErrResult(fmt.Errorf("wrong slot %v %v", s, idx))
+							result[j] = NewErrorResult(fmt.Errorf("wrong slot %v %v", s, idx))
 						} else {
-							result[j] = newResult(strmsg('+', cmd.Cmd.Commands()[1]), nil)
+							result[j] = NewResult(strmsg('+', cmd.Cmd.Commands()[1]), nil)
 						}
 					}
 					return &redisresults{s: result}
@@ -820,10 +821,10 @@ func TestMuxDelegation(t *testing.T) {
 				DoMultiCacheFn: func(multi ...CacheableTTL) *redisresults {
 					for _, cmd := range multi {
 						if s := cmd.Cmd.Slot() & uint16(len(wires)-1); s != idx {
-							return &redisresults{s: []RedisResult{newErrResult(fmt.Errorf("wrong slot %v %v", s, idx))}}
+							return &redisresults{s: []RedisResult{NewErrorResult(fmt.Errorf("wrong slot %v %v", s, idx))}}
 						}
 					}
-					return &redisresults{s: []RedisResult{newErrResult(context.DeadlineExceeded)}}
+					return &redisresults{s: []RedisResult{NewErrorResult(context.DeadlineExceeded)}}
 				},
 				ErrorFn: func() error {
 					return context.DeadlineExceeded
@@ -921,7 +922,7 @@ func TestMuxDelegation(t *testing.T) {
 			<-blocked
 		}
 		for range 2 {
-			responses <- newResult(strmsg('+', "BLOCK_COMMANDS_RESPONSE"), nil)
+			responses <- NewResult(strmsg('+', "BLOCK_COMMANDS_RESPONSE"), nil)
 		}
 		wg.Wait()
 	})
@@ -934,7 +935,7 @@ func TestMuxDelegation(t *testing.T) {
 			},
 			{
 				DoFn: func(cmd Completed) RedisResult {
-					return newErrResult(context.DeadlineExceeded)
+					return NewErrorResult(context.DeadlineExceeded)
 				},
 				ErrorFn: func() error {
 					return context.DeadlineExceeded
@@ -945,7 +946,7 @@ func TestMuxDelegation(t *testing.T) {
 			},
 			{
 				DoFn: func(cmd Completed) RedisResult {
-					return newResult(strmsg('+', "OK"), nil)
+					return NewResult(strmsg('+', "OK"), nil)
 				},
 			},
 		})
@@ -962,6 +963,126 @@ func TestMuxDelegation(t *testing.T) {
 		}
 		if !closed {
 			t.Errorf("wire not closed")
+		}
+	})
+
+	t.Run("single blocking unblock and recycle the wire if canceled", func(t *testing.T) {
+		for _, ctxErr := range []error{context.Canceled, context.DeadlineExceeded} {
+			var blocks, closes int32
+			stored := make(chan struct{}, 1)
+			m, checkClean := setupMux([]*mockWire{
+				{
+					DoFn: func(cmd Completed) RedisResult {
+						if !reflect.DeepEqual(cmd.Commands(), []string{"CLIENT", "UNBLOCK", "42"}) {
+							t.Errorf("unexpected command %v", cmd.Commands())
+						}
+						return NewResult(RedisMessage{typ: ':', intlen: 1}, nil)
+					},
+				},
+				{
+					DoFn: func(cmd Completed) RedisResult {
+						if atomic.AddInt32(&blocks, 1) == 1 {
+							return NewErrorResult(ctxErr)
+						}
+						return NewResult(strmsg('+', "OK"), nil)
+					},
+					InfoFn: func() map[string]RedisMessage {
+						return map[string]RedisMessage{"id": {typ: ':', intlen: 42}}
+					},
+					CloseFn: func() {
+						atomic.AddInt32(&closes, 1)
+					},
+					ResetTimerFn: func() bool {
+						stored <- struct{}{}
+						return true
+					},
+				},
+			})
+			if err := m.Dial(); err != nil {
+				t.Fatalf("unexpected dial error %v", err)
+			}
+			if err := m.Do(context.Background(), cmds.NewBlockingCompleted([]string{"BLOCK"}).UnblockOnCancel()).Error(); err != ctxErr {
+				t.Errorf("unexpected error %v", err)
+			}
+			<-stored // the wire is returned to the pool after the CLIENT UNBLOCK
+			if val, err := m.Do(context.Background(), cmds.NewBlockingCompleted([]string{"BLOCK"})).ToString(); err != nil || val != "OK" {
+				t.Errorf("unexpected response %v %v", err, val)
+			}
+			<-stored
+			if atomic.LoadInt32(&closes) != 0 {
+				t.Errorf("wire should not be closed")
+			}
+			m.Close()
+			checkClean(t)
+		}
+	})
+
+	t.Run("single blocking no unblock without UnblockOnCancel", func(t *testing.T) {
+		closed := make(chan struct{}, 1)
+		m, checkClean := setupMux([]*mockWire{
+			{
+				DoFn: func(cmd Completed) RedisResult {
+					t.Errorf("unexpected command %v", cmd.Commands())
+					return NewErrorResult(errors.New("unexpected"))
+				},
+			},
+			{
+				DoFn: func(cmd Completed) RedisResult {
+					return NewErrorResult(context.Canceled)
+				},
+				InfoFn: func() map[string]RedisMessage {
+					return map[string]RedisMessage{"id": {typ: ':', intlen: 42}}
+				},
+				CloseFn: func() {
+					closed <- struct{}{}
+				},
+			},
+		})
+		defer checkClean(t)
+		defer m.Close()
+		if err := m.Dial(); err != nil {
+			t.Fatalf("unexpected dial error %v", err)
+		}
+		if err := m.Do(context.Background(), cmds.NewBlockingCompleted([]string{"BLOCK"})).Error(); err != context.Canceled {
+			t.Errorf("unexpected error %v", err)
+		}
+		<-closed
+	})
+
+	t.Run("single blocking no recycle the wire if unblock failed", func(t *testing.T) {
+		for _, reply := range []RedisResult{
+			NewResult(RedisMessage{typ: ':', intlen: 0}, nil), // not blocked yet
+			NewErrorResult(errors.New("broken")),
+			NewResult(strmsg('-', "NOPERM this user has no permissions to run the 'client|unblock' command"), nil),
+		} {
+			closed := make(chan struct{}, 2)
+			m, checkClean := setupMux([]*mockWire{
+				{
+					DoFn: func(cmd Completed) RedisResult {
+						return reply
+					},
+				},
+				{
+					DoFn: func(cmd Completed) RedisResult {
+						return NewErrorResult(context.Canceled)
+					},
+					InfoFn: func() map[string]RedisMessage {
+						return map[string]RedisMessage{"id": {typ: ':', intlen: 42}}
+					},
+					CloseFn: func() {
+						closed <- struct{}{}
+					},
+				},
+			})
+			if err := m.Dial(); err != nil {
+				t.Fatalf("unexpected dial error %v", err)
+			}
+			if err := m.Do(context.Background(), cmds.NewBlockingCompleted([]string{"BLOCK"}).UnblockOnCancel()).Error(); err != context.Canceled {
+				t.Errorf("unexpected error %v", err)
+			}
+			<-closed
+			m.Close()
+			checkClean(t)
 		}
 	})
 
@@ -1013,7 +1134,7 @@ func TestMuxDelegation(t *testing.T) {
 			<-blocked
 		}
 		for range 2 {
-			responses <- newResult(strmsg('+', "BLOCK_COMMANDS_RESPONSE"), nil)
+			responses <- NewResult(strmsg('+', "BLOCK_COMMANDS_RESPONSE"), nil)
 		}
 		wg.Wait()
 	})
@@ -1066,7 +1187,7 @@ func TestMuxDelegation(t *testing.T) {
 			<-blocked
 		}
 		for range 2 {
-			responses <- newResult(strmsg('+', "BLOCK_COMMANDS_RESPONSE"), nil)
+			responses <- NewResult(strmsg('+', "BLOCK_COMMANDS_RESPONSE"), nil)
 		}
 		wg.Wait()
 	})
@@ -1079,7 +1200,7 @@ func TestMuxDelegation(t *testing.T) {
 			},
 			{
 				DoMultiFn: func(cmd ...Completed) *redisresults {
-					return &redisresults{s: []RedisResult{newErrResult(context.DeadlineExceeded)}}
+					return &redisresults{s: []RedisResult{NewErrorResult(context.DeadlineExceeded)}}
 				},
 				ErrorFn: func() error {
 					return context.DeadlineExceeded
@@ -1090,7 +1211,7 @@ func TestMuxDelegation(t *testing.T) {
 			},
 			{
 				DoFn: func(cmd Completed) RedisResult {
-					return newResult(strmsg('+', "OK"), nil)
+					return NewResult(strmsg('+', "OK"), nil)
 				},
 			},
 		})
@@ -1123,7 +1244,7 @@ func TestMuxRegisterCloseHook(t *testing.T) {
 		m, checkClean := setupMux([]*mockWire{
 			{
 				DoFn: func(cmd Completed) RedisResult {
-					return newResult(strmsg('+', "PONG1"), nil)
+					return NewResult(strmsg('+', "PONG1"), nil)
 				},
 				SetOnCloseHookFn: func(fn func(error)) {
 					hook.Store(fn)
@@ -1131,7 +1252,7 @@ func TestMuxRegisterCloseHook(t *testing.T) {
 			},
 			{
 				DoFn: func(cmd Completed) RedisResult {
-					return newResult(strmsg('+', "PONG2"), nil)
+					return NewResult(strmsg('+', "PONG2"), nil)
 				},
 			},
 		})
@@ -1150,7 +1271,7 @@ func TestMuxRegisterCloseHook(t *testing.T) {
 		m, checkClean := setupMux([]*mockWire{
 			{
 				DoFn: func(cmd Completed) RedisResult {
-					return newResult(strmsg('+', "PONG1"), nil)
+					return NewResult(strmsg('+', "PONG1"), nil)
 				},
 				SetOnCloseHookFn: func(fn func(error)) {
 					hook.Store(fn)
@@ -1196,6 +1317,110 @@ func BenchmarkClientSideCaching(b *testing.B) {
 		b.RunParallel(func(pb *testing.PB) {
 			for pb.Next() {
 				m.DoCache(context.Background(), cmd, time.Second*5)
+			}
+		})
+	})
+	b.Run("DoCacheStaticClientTTL", func(b *testing.B) {
+		m := setup(b)
+		cmd := Cacheable(cmds.NewCompleted([]string{"GET", "a"})).ToStaticTTL()
+		b.RunParallel(func(pb *testing.PB) {
+			for pb.Next() {
+				m.DoCache(context.Background(), cmd, time.Second*5)
+			}
+		})
+	})
+}
+
+// BenchmarkClientSideCachingMiss forces every iteration to be a
+// client-side cache miss by reading a unique key, so each call
+// exercises the wire round-trip instead of the client-side cache
+// hot-path. This is what isolates the wire-shape cost difference
+// between the standard CSC [OPT_IN, MULTI, PTTL, cmd, EXEC] packet
+// and the Cacheable.ToStaticTTL [OPT_IN, cmd] packet.
+func BenchmarkClientSideCachingMiss(b *testing.B) {
+	setup := func(b *testing.B) *mux {
+		c := makeMux("127.0.0.1:6379", &ClientOption{CacheSizeEachConn: DefaultCacheBytes}, func(_ context.Context, dst string, opt *ClientOption) (conn net.Conn, err error) {
+			return net.Dial("tcp", dst)
+		})
+		if err := c.Dial(); err != nil {
+			panic(err)
+		}
+		b.SetParallelism(100)
+		b.ResetTimer()
+		return c
+	}
+	b.Run("DoCache", func(b *testing.B) {
+		m := setup(b)
+		var counter atomic.Uint64
+		b.RunParallel(func(pb *testing.PB) {
+			for pb.Next() {
+				key := strconv.FormatUint(counter.Add(1), 10)
+				m.DoCache(context.Background(), Cacheable(cmds.NewCompleted([]string{"GET", key})), time.Minute)
+			}
+		})
+	})
+	b.Run("DoCacheStaticClientTTL", func(b *testing.B) {
+		m := setup(b)
+		var counter atomic.Uint64
+		b.RunParallel(func(pb *testing.PB) {
+			for pb.Next() {
+				key := strconv.FormatUint(counter.Add(1), 10)
+				m.DoCache(context.Background(), Cacheable(cmds.NewCompleted([]string{"GET", key})).ToStaticTTL(), time.Minute)
+			}
+		})
+	})
+	// DoMultiCache batches: each iteration builds a fresh 5-key batch with
+	// unique keys (counter) to force every key to miss the client-side cache.
+	//
+	//   Standard:     all 5 cmds untagged → wrapped stride-5 wire per key.
+	//   StaticTTL:    all 5 cmds tagged   → stride-2 direct wire per key.
+	//   Mixed:        every other cmd tagged → still wrapped stride-5 (the
+	//                 all-or-nothing rule downgrades) with the tag stripped
+	//                 on the wire-side Completed.
+	const batchSize = 5
+	b.Run("DoMultiCacheStandard", func(b *testing.B) {
+		m := setup(b)
+		var counter atomic.Uint64
+		b.RunParallel(func(pb *testing.PB) {
+			batch := make([]CacheableTTL, batchSize)
+			for pb.Next() {
+				for i := range batch {
+					key := strconv.FormatUint(counter.Add(1), 10)
+					batch[i] = CT(Cacheable(cmds.NewCompleted([]string{"GET", key})), time.Minute)
+				}
+				m.DoMultiCache(context.Background(), batch...)
+			}
+		})
+	})
+	b.Run("DoMultiCacheStaticClientTTL", func(b *testing.B) {
+		m := setup(b)
+		var counter atomic.Uint64
+		b.RunParallel(func(pb *testing.PB) {
+			batch := make([]CacheableTTL, batchSize)
+			for pb.Next() {
+				for i := range batch {
+					key := strconv.FormatUint(counter.Add(1), 10)
+					batch[i] = CT(Cacheable(cmds.NewCompleted([]string{"GET", key})).ToStaticTTL(), time.Minute)
+				}
+				m.DoMultiCache(context.Background(), batch...)
+			}
+		})
+	})
+	b.Run("DoMultiCacheMixed", func(b *testing.B) {
+		m := setup(b)
+		var counter atomic.Uint64
+		b.RunParallel(func(pb *testing.PB) {
+			batch := make([]CacheableTTL, batchSize)
+			for pb.Next() {
+				for i := range batch {
+					key := strconv.FormatUint(counter.Add(1), 10)
+					c := Cacheable(cmds.NewCompleted([]string{"GET", key}))
+					if i%2 == 0 {
+						c = c.ToStaticTTL()
+					}
+					batch[i] = CT(c, time.Minute)
+				}
+				m.DoMultiCache(context.Background(), batch...)
 			}
 		})
 	})

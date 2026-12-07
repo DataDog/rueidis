@@ -30,6 +30,7 @@ import (
 	"context"
 	"encoding"
 	"fmt"
+	"io"
 	"reflect"
 	"runtime"
 	"strconv"
@@ -60,6 +61,10 @@ type Cmdable interface {
 	SSubscribe(ctx context.Context, channels ...string) PubSub
 
 	Watch(ctx context.Context, fn func(Tx) error, keys ...string) error
+
+	// ForEachMaster concurrently calls the fn on each master node in the cluster.
+	// It returns the first error if any.
+	ForEachMaster(ctx context.Context, fn func(ctx context.Context, client Cmdable) error) error
 
 	Client() rueidis.Client
 }
@@ -111,6 +116,7 @@ type CoreCmdable interface {
 	Decr(ctx context.Context, key string) *IntCmd
 	DecrBy(ctx context.Context, key string, decrement int64) *IntCmd
 	Get(ctx context.Context, key string) *StringCmd
+	GetToBuffer(ctx context.Context, key string, buf []byte) *ZeroCopyStringCmd
 	GetRange(ctx context.Context, key string, start, end int64) *StringCmd
 	GetSet(ctx context.Context, key string, value any) *StringCmd
 	GetEx(ctx context.Context, key string, expiration time.Duration) *StringCmd
@@ -121,8 +127,10 @@ type CoreCmdable interface {
 	MGet(ctx context.Context, keys ...string) *SliceCmd
 	MSet(ctx context.Context, values ...any) *StatusCmd
 	MSetNX(ctx context.Context, values ...any) *BoolCmd
+	MSetEX(ctx context.Context, args MSetEXArgs, values ...any) *IntCmd
 	Set(ctx context.Context, key string, value any, expiration time.Duration) *StatusCmd
 	SetArgs(ctx context.Context, key string, value any, a SetArgs) *StatusCmd
+	SetFromBuffer(ctx context.Context, key string, buf []byte) *StatusCmd
 	SetEX(ctx context.Context, key string, value any, expiration time.Duration) *StatusCmd
 	SetNX(ctx context.Context, key string, value any, expiration time.Duration) *BoolCmd
 	SetXX(ctx context.Context, key string, value any, expiration time.Duration) *BoolCmd
@@ -250,6 +258,7 @@ type CoreCmdable interface {
 	XGroupDelConsumer(ctx context.Context, stream, group, consumer string) *IntCmd
 	XReadGroup(ctx context.Context, a XReadGroupArgs) *XStreamSliceCmd
 	XAck(ctx context.Context, stream, group string, ids ...string) *IntCmd
+	XNack(ctx context.Context, a XNackArgs) *IntCmd
 	XPending(ctx context.Context, stream, group string) *XPendingCmd
 	XPendingExt(ctx context.Context, a XPendingExtArgs) *XPendingExtCmd
 	XClaim(ctx context.Context, a XClaimArgs) *XMessageSliceCmd
@@ -345,15 +354,22 @@ type CoreCmdable interface {
 	FlushDB(ctx context.Context) *StatusCmd
 	FlushDBAsync(ctx context.Context) *StatusCmd
 	Info(ctx context.Context, section ...string) *StringCmd
+	InfoMap(ctx context.Context, section ...string) *StringStringStringMapCmd
 	LastSave(ctx context.Context) *IntCmd
 	Save(ctx context.Context) *StatusCmd
 	Shutdown(ctx context.Context) *StatusCmd
 	ShutdownSave(ctx context.Context) *StatusCmd
 	ShutdownNoSave(ctx context.Context) *StatusCmd
 	SlaveOf(ctx context.Context, host, port string) *StatusCmd
+	ReplicaOf(ctx context.Context, host, port string) *StatusCmd
 	SlowLogGet(ctx context.Context, num int64) *SlowLogCmd
+	SlowLogLen(ctx context.Context) *IntCmd
 	SlowLogReset(ctx context.Context) *StatusCmd
+	Latency(ctx context.Context) *LatencyCmd
+	LatencyReset(ctx context.Context, events ...interface{}) *StatusCmd
 	Time(ctx context.Context) *TimeCmd
+	Wait(ctx context.Context, numreplicas int64, timeout time.Duration) *IntCmd
+	WaitAOF(ctx context.Context, numlocal, numreplicas int64, timeout time.Duration) *IntSliceCmd
 	DebugObject(ctx context.Context, key string) *StringCmd
 	ReadOnly(ctx context.Context) *StatusCmd
 	ReadWrite(ctx context.Context) *StatusCmd
@@ -430,6 +446,9 @@ type CoreCmdable interface {
 	ACLDelUser(ctx context.Context, username string) *IntCmd
 	ACLLogReset(ctx context.Context) *StatusCmd
 	ACLList(ctx context.Context) *StringSliceCmd
+	ACLUsers(ctx context.Context) *StringSliceCmd
+	ACLWhoAmI(ctx context.Context) *StringCmd
+	ACLGenPass(ctx context.Context, bit int) *StringCmd
 	ACLCat(ctx context.Context) *StringSliceCmd
 	ACLCatArgs(ctx context.Context, options *ACLCatArgs) *StringSliceCmd
 
@@ -669,6 +688,14 @@ func (c *Compat) Client() rueidis.Client {
 	return c.client
 }
 
+// ForEachMaster concurrently calls the fn on each master node in the cluster.
+// It returns the first error if any.
+func (c *Compat) ForEachMaster(ctx context.Context, fn func(ctx context.Context, client Cmdable) error) error {
+	return c.doPrimaries(ctx, func(client rueidis.Client) error {
+		return fn(ctx, NewAdapter(client))
+	})
+}
+
 func (c *Compat) Cache(ttl time.Duration) CacheCompat {
 	return CacheCompat{client: c.client, ttl: ttl}
 }
@@ -817,7 +844,7 @@ func (c *Compat) Keys(ctx context.Context, pattern string) *StringSliceCmd {
 }
 
 func (c *Compat) Migrate(ctx context.Context, host string, port int64, key string, db int64, timeout time.Duration) *StatusCmd {
-	cmd := c.client.B().Migrate().Host(host).Port(port).Key(key).DestinationDb(db).Timeout(formatSec(timeout)).Build()
+	cmd := c.client.B().Migrate().Host(host).Port(port).Key(key).DestinationDb(db).Timeout(formatMs(timeout)).Build()
 	resp := c.client.Do(ctx, cmd)
 	return newStatusCmd(resp)
 }
@@ -992,6 +1019,45 @@ func (c *Compat) Get(ctx context.Context, key string) *StringCmd {
 	return newStringCmd(resp)
 }
 
+type bufferWriter struct {
+	buf []byte
+	pos int
+}
+
+func (w *bufferWriter) Write(p []byte) (int, error) {
+	n := copy(w.buf[w.pos:], p)
+	w.pos += n
+
+	if n < len(p) {
+		return n, io.ErrShortBuffer
+	}
+
+	return n, nil
+}
+
+func (c *Compat) GetToBuffer(ctx context.Context, key string, buf []byte) *ZeroCopyStringCmd {
+	cmd := &ZeroCopyStringCmd{
+		baseCmd: baseCmd[int]{},
+		buf:     buf,
+	}
+
+	stream := c.client.DoStream(
+		ctx,
+		c.client.B().Get().Key(key).Build(),
+	)
+
+	writer := &bufferWriter{
+		buf: buf,
+	}
+
+	n, err := stream.WriteTo(writer)
+
+	cmd.SetVal(int(n))
+	cmd.SetErr(err)
+
+	return cmd
+}
+
 func (c *Compat) GetRange(ctx context.Context, key string, start, end int64) *StringCmd {
 	cmd := c.client.B().Getrange().Key(key).Start(start).End(end).Build()
 	resp := c.client.Do(ctx, cmd)
@@ -1076,6 +1142,54 @@ func (c *Compat) MSetNX(ctx context.Context, values ...any) *BoolCmd {
 	return newBoolCmd(resp)
 }
 
+// MSetEX sets the given keys to their respective values with expiration options.
+// Supported expiration modes: EX (seconds), PX (milliseconds), EXAT (Unix timestamp in seconds),
+// PXAT (Unix timestamp in milliseconds), or KEEPTTL (preserve existing TTL).
+// Conditions: NX (only if keys don't exist) or XX (only if keys do exist).
+//
+// Returns 1 if all keys were successfully set, 0 if the condition was not satisfied.
+
+func (c *Compat) MSetEX(ctx context.Context, args MSetEXArgs, values ...any) *IntCmd {
+	expandedArgs := argsToSlice(values)
+
+	numkeys := len(expandedArgs) / 2
+
+	cmd := c.client.B().Arbitrary("MSETEX").Args(strconv.Itoa(numkeys))
+
+	// Add all key-value pairs and register keys for proper routing in cluster mode.
+	// Use Keys(...) to mark key positions and Args(...) for the corresponding values.
+	for i := 0; i < len(expandedArgs)-1; i += 2 {
+		cmd = cmd.Keys(expandedArgs[i]).Args(expandedArgs[i+1])
+	}
+	if len(expandedArgs)%2 != 0 {
+		cmd = cmd.Args(expandedArgs[len(expandedArgs)-1])
+	}
+
+	// Add condition (NX or XX)
+	if args.Condition != "" {
+		cmd = cmd.Args(string(args.Condition))
+	}
+
+	// Add expiration options
+	if args.Expiration != nil {
+		switch args.Expiration.Mode {
+		case EX:
+			cmd = cmd.Args("EX", strconv.FormatInt(args.Expiration.Value, 10))
+		case PX:
+			cmd = cmd.Args("PX", strconv.FormatInt(args.Expiration.Value, 10))
+		case EXAT:
+			cmd = cmd.Args("EXAT", strconv.FormatInt(args.Expiration.Value, 10))
+		case PXAT:
+			cmd = cmd.Args("PXAT", strconv.FormatInt(args.Expiration.Value, 10))
+		case KEEPTTL:
+			cmd = cmd.Args("KEEPTTL")
+		}
+	}
+
+	resp := c.client.Do(ctx, cmd.Build())
+	return newIntCmd(resp)
+}
+
 // Set key value [expiration]
 //
 // For no expiration use 0.
@@ -1151,6 +1265,13 @@ func (c *Compat) SetNX(ctx context.Context, key string, value any, expiration ti
 	}
 
 	return newBoolCmd(resp)
+}
+
+func (c *Compat) SetFromBuffer(ctx context.Context, key string, buf []byte) *StatusCmd {
+	value := rueidis.BinaryString(buf)
+	cmd := c.client.B().Set().Key(key).Value(value).Build()
+	resp := c.client.Do(ctx, cmd)
+	return newStatusCmd(resp)
 }
 
 func (c *Compat) SetXX(ctx context.Context, key string, value any, expiration time.Duration) *BoolCmd {
@@ -1441,7 +1562,7 @@ func (c *Compat) HSet(ctx context.Context, key string, values ...any) *IntCmd {
 
 // HMSet is a deprecated version of HSet left for compatibility with Redis 3.
 func (c *Compat) HMSet(ctx context.Context, key string, values ...any) *BoolCmd {
-	partial := c.client.B().Hset().Key(key).FieldValue()
+	partial := c.client.B().Hmset().Key(key).FieldValue()
 
 	args := argsToSlice(values)
 	for i := 0; i < len(args); i += 2 {
@@ -1660,6 +1781,8 @@ func (c *Compat) HSetEXWithArgs(ctx context.Context, key string, options *HSetEX
 			partial = c.client.B().Hsetex().Key(key).Fnx().Pxat(options.ExpirationVal).Fields().Numfields(int64(len(fieldsAndValues) / 2)).FieldValue()
 		case HSetEXExpirationKEEPTTL:
 			partial = c.client.B().Hsetex().Key(key).Fnx().Keepttl().Fields().Numfields(int64(len(fieldsAndValues) / 2)).FieldValue()
+		default:
+			partial = c.client.B().Hsetex().Key(key).Fnx().Fields().Numfields(int64(len(fieldsAndValues) / 2)).FieldValue()
 		}
 	case HSetEXFXX:
 		switch options.ExpirationType {
@@ -1673,6 +1796,23 @@ func (c *Compat) HSetEXWithArgs(ctx context.Context, key string, options *HSetEX
 			partial = c.client.B().Hsetex().Key(key).Fxx().Pxat(options.ExpirationVal).Fields().Numfields(int64(len(fieldsAndValues) / 2)).FieldValue()
 		case HSetEXExpirationKEEPTTL:
 			partial = c.client.B().Hsetex().Key(key).Fxx().Keepttl().Fields().Numfields(int64(len(fieldsAndValues) / 2)).FieldValue()
+		default:
+			partial = c.client.B().Hsetex().Key(key).Fxx().Fields().Numfields(int64(len(fieldsAndValues) / 2)).FieldValue()
+		}
+	default:
+		switch options.ExpirationType {
+		case HSetEXExpirationEX:
+			partial = c.client.B().Hsetex().Key(key).Ex(options.ExpirationVal).Fields().Numfields(int64(len(fieldsAndValues) / 2)).FieldValue()
+		case HSetEXExpirationPX:
+			partial = c.client.B().Hsetex().Key(key).Px(options.ExpirationVal).Fields().Numfields(int64(len(fieldsAndValues) / 2)).FieldValue()
+		case HSetEXExpirationEXAT:
+			partial = c.client.B().Hsetex().Key(key).Exat(options.ExpirationVal).Fields().Numfields(int64(len(fieldsAndValues) / 2)).FieldValue()
+		case HSetEXExpirationPXAT:
+			partial = c.client.B().Hsetex().Key(key).Pxat(options.ExpirationVal).Fields().Numfields(int64(len(fieldsAndValues) / 2)).FieldValue()
+		case HSetEXExpirationKEEPTTL:
+			partial = c.client.B().Hsetex().Key(key).Keepttl().Fields().Numfields(int64(len(fieldsAndValues) / 2)).FieldValue()
+		default:
+			partial = c.client.B().Hsetex().Key(key).Fields().Numfields(int64(len(fieldsAndValues) / 2)).FieldValue()
 		}
 	}
 
@@ -2173,6 +2313,19 @@ func (c *Compat) XReadGroup(ctx context.Context, a XReadGroupArgs) *XStreamSlice
 func (c *Compat) XAck(ctx context.Context, stream, group string, ids ...string) *IntCmd {
 	cmd := c.client.B().Xack().Key(stream).Group(group).Id(ids...).Build()
 	resp := c.client.Do(ctx, cmd)
+	return newIntCmd(resp)
+}
+
+func (c *Compat) XNack(ctx context.Context, a XNackArgs) *IntCmd {
+	arb := c.client.B().Arbitrary("XNACK").Keys(a.Stream).Args(a.Group, a.Mode, "IDS", strconv.Itoa(len(a.IDs))).Args(a.IDs...)
+	if a.RetryCount != nil {
+		arb = arb.Args("RETRYCOUNT", strconv.FormatUint(*a.RetryCount, 10))
+	}
+	if a.Force {
+		arb = arb.Args("FORCE")
+	}
+
+	resp := c.client.Do(ctx, arb.Build())
 	return newIntCmd(resp)
 }
 
@@ -2778,7 +2931,7 @@ func (c *Compat) ClientPause(ctx context.Context, dur time.Duration) *BoolCmd {
 	var mu sync.Mutex
 	ret := &BoolCmd{}
 	ret.err = c.doPrimaries(ctx, func(c rueidis.Client) error {
-		res, err := c.Do(ctx, c.B().ClientPause().Timeout(formatSec(dur)).Build()).ToString()
+		res, err := c.Do(ctx, c.B().ClientPause().Timeout(formatMs(dur)).Build()).ToString()
 		if err == nil {
 			mu.Lock()
 			ret.val = res == "OK"
@@ -2880,6 +3033,13 @@ func (c *Compat) Info(ctx context.Context, section ...string) *StringCmd {
 	return newStringCmd(resp)
 }
 
+// InfoMap returns INFO parsed into sections as map[string]map[string]string
+func (c *Compat) InfoMap(ctx context.Context, section ...string) *StringStringStringMapCmd {
+	cmd := c.client.B().Info().Section(section...).Build()
+	resp := c.client.Do(ctx, cmd)
+	return newStringStringStringMapCmd(resp)
+}
+
 func (c *Compat) LastSave(ctx context.Context) *IntCmd {
 	cmd := c.client.B().Lastsave().Build()
 	resp := c.client.Do(ctx, cmd)
@@ -2916,14 +3076,43 @@ func (c *Compat) SlaveOf(ctx context.Context, host, port string) *StatusCmd {
 	return newStatusCmd(resp)
 }
 
+func (c *Compat) ReplicaOf(ctx context.Context, host, port string) *StatusCmd {
+	cmd := c.client.B().Arbitrary("REPLICAOF").Args(host, port).Build()
+	resp := c.client.Do(ctx, cmd)
+	return newStatusCmd(resp)
+}
+
 func (c *Compat) SlowLogGet(ctx context.Context, num int64) *SlowLogCmd {
 	cmd := c.client.B().SlowlogGet().Count(num).Build()
 	resp := c.client.Do(ctx, cmd)
 	return newSlowLogCmd(resp)
 }
 
+func (c *Compat) SlowLogLen(ctx context.Context) *IntCmd {
+	cmd := c.client.B().SlowlogLen().Build()
+	resp := c.client.Do(ctx, cmd)
+	return newIntCmd(resp)
+}
+
 func (c *Compat) SlowLogReset(ctx context.Context) *StatusCmd {
 	cmd := c.client.B().SlowlogReset().Build()
+	resp := c.client.Do(ctx, cmd)
+	return newStatusCmd(resp)
+}
+
+func (c *Compat) Latency(ctx context.Context) *LatencyCmd {
+	cmd := c.client.B().Arbitrary("LATENCY", "LATEST").ReadOnly()
+	resp := c.client.Do(ctx, cmd)
+	return newLatencyCmd(resp)
+}
+
+func (c *Compat) LatencyReset(ctx context.Context, events ...interface{}) *StatusCmd {
+	b := c.client.B().Arbitrary("LATENCY", "RESET")
+	if len(events) > 0 {
+		b = b.Args(argsToSlice(events)...)
+	}
+
+	cmd := b.Build()
 	resp := c.client.Do(ctx, cmd)
 	return newStatusCmd(resp)
 }
@@ -3398,9 +3587,12 @@ func (c *Compat) FunctionStats(ctx context.Context) *FunctionStatsCmd {
 }
 
 func (c *Compat) ACLDryRun(ctx context.Context, username string, command ...any) *StringCmd {
-	cmd := c.client.B().AclDryrun().Username(username).Command(command[0].(string)).Arg(argsToSlice(command[1:])...).Build()
-	resp := c.client.Do(ctx, cmd)
-	return newStringCmd(resp)
+	args := make([]string, 0, len(command))
+	for _, v := range command {
+		args = append(args, str(v))
+	}
+	cmd := c.client.B().Arbitrary("ACL", "DRYRUN", username).Args(args...).Build()
+	return newStringCmd(c.client.Do(ctx, cmd))
 }
 
 type ACLCatArgs struct {
@@ -3418,9 +3610,35 @@ func (c *Compat) ACLCatArgs(ctx context.Context, options *ACLCatArgs) *StringSli
 }
 
 func (c *Compat) ACLLog(ctx context.Context, count int64) *ACLLogCmd {
-	cmd := c.client.B().AclLog().Count(count).Build()
-	resp := c.client.Do(ctx, cmd)
+	var resp rueidis.RedisResult
+	if count > 0 {
+		resp = c.client.Do(ctx, c.client.B().AclLog().Count(count).Build())
+	} else {
+		resp = c.client.Do(ctx, c.client.B().Arbitrary("ACL", "LOG").Build())
+	}
 	return newACLLogCmd(resp)
+}
+
+func (c *Compat) ACLGenPass(ctx context.Context, bit int) *StringCmd {
+	var resp rueidis.RedisResult
+	if bit > 0 {
+		resp = c.client.Do(ctx, c.client.B().AclGenpass().Bits(int64(bit)).Build())
+	} else {
+		resp = c.client.Do(ctx, c.client.B().AclGenpass().Build())
+	}
+	return newStringCmd(resp)
+}
+
+func (c *Compat) ACLUsers(ctx context.Context) *StringSliceCmd {
+	cmd := c.client.B().AclUsers().Build()
+	resp := c.client.Do(ctx, cmd)
+	return newStringSliceCmd(resp)
+}
+
+func (c *Compat) ACLWhoAmI(ctx context.Context) *StringCmd {
+	cmd := c.client.B().AclWhoami().Build()
+	resp := c.client.Do(ctx, cmd)
+	return newStringCmd(resp)
 }
 
 func (c *Compat) ACLSetUser(ctx context.Context, username string, rules ...string) *StatusCmd {
@@ -4731,7 +4949,7 @@ func (c *Compat) TSMRangeWithArgs(ctx context.Context, fromTimestamp int, toTime
 // TSMRevRange - Returns a range of samples from multiple time-series keys in reverse order.
 // For more information - https://redis.io/commands/ts.mrevrange/
 func (c *Compat) TSMRevRange(ctx context.Context, fromTimestamp int, toTimestamp int, filterExpr []string) *MapStringSliceInterfaceCmd {
-	cmd := c.client.B().TsMrange().Fromtimestamp(str(fromTimestamp)).Totimestamp(str(toTimestamp)).Filter(filterExpr...).Build()
+	cmd := c.client.B().TsMrevrange().Fromtimestamp(str(fromTimestamp)).Totimestamp(str(toTimestamp)).Filter(filterExpr...).Build()
 	return newMapStringSliceInterfaceCmd(c.client.Do(ctx, cmd))
 }
 
@@ -5121,7 +5339,26 @@ func (c *Compat) Watch(ctx context.Context, fn func(Tx) error, keys ...string) e
 	if err := tx.Watch(ctx, keys...).Err(); err != nil {
 		return err
 	}
-	return fn(newTx(dc, cancel))
+	// Close clears the watched keys before the connection goes back to the
+	// pool, so a callback that returns without EXEC does not leave them
+	// watched for the next user of the connection.
+	defer tx.Close(ctx)
+	return fn(tx)
+}
+
+// Wait blocks until the specified number of replicas have acknowledged
+// all previous write commands sent by this connection, or until timeout.
+func (c *Compat) Wait(ctx context.Context, numreplicas int64, timeout time.Duration) *IntCmd {
+	cmd := c.client.B().Wait().Numreplicas(numreplicas).Timeout(formatMs(timeout)).Build()
+	return newIntCmd(c.client.Do(ctx, cmd))
+}
+
+// WaitAOF blocks until all previous write commands sent by this connection
+// have been fsynced to the local AOF and/or to the specified number of
+// replicas, or until timeout.
+func (c *Compat) WaitAOF(ctx context.Context, numlocal, numreplicas int64, timeout time.Duration) *IntSliceCmd {
+	cmd := c.client.B().Waitaof().Numlocal(numlocal).Numreplicas(numreplicas).Timeout(formatMs(timeout)).Build()
+	return newIntSliceCmd(c.client.Do(ctx, cmd))
 }
 
 func (c *Compat) FT_List(ctx context.Context) *StringSliceCmd {
@@ -6642,7 +6879,10 @@ func appendStructField(v reflect.Value) []string {
 	typ := v.Type()
 	dst := make([]string, 0, typ.NumField())
 	for i := 0; i < typ.NumField(); i++ {
-		tag := typ.Field(i).Tag.Get("redis")
+		tag := typ.Field(i).Tag.Get("valkey")
+		if tag == "" {
+			tag = typ.Field(i).Tag.Get("redis")
+		}
 		if tag == "" || tag == "-" {
 			continue
 		}

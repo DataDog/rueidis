@@ -361,8 +361,23 @@ type StringCmd struct {
 	baseCmd[string]
 }
 
+type ZeroCopyStringCmd struct {
+	baseCmd[int]
+	buf []byte
+}
+
+func (cmd *ZeroCopyStringCmd) Bytes() []byte {
+	return cmd.buf[:cmd.Val()]
+}
+
 func (cmd *StringCmd) from(res rueidis.RedisResult) {
 	val, err := res.ToString()
+	if err != nil {
+		if v, errInt := res.AsInt64(); errInt == nil {
+			val = strconv.FormatInt(v, 10)
+			err = nil
+		}
+	}
 	cmd.SetErr(err)
 	cmd.SetVal(val)
 	cmd.setIsCacheHit(res.IsCacheHit())
@@ -379,7 +394,10 @@ func (cmd *StringCmd) Bytes() ([]byte, error) {
 }
 
 func (cmd *StringCmd) Bool() (bool, error) {
-	return cmd.val != "", cmd.err
+	if cmd.err != nil {
+		return false, cmd.err
+	}
+	return strconv.ParseBool(cmd.Val())
 }
 
 func (cmd *StringCmd) Int() (int, error) {
@@ -461,6 +479,7 @@ func (cmd *IntCmd) from(res rueidis.RedisResult) {
 	val, err := res.AsInt64()
 	cmd.SetErr(err)
 	cmd.SetVal(val)
+	cmd.setIsCacheHit(res.IsCacheHit())
 }
 
 func newIntCmd(res rueidis.RedisResult) *IntCmd {
@@ -483,6 +502,7 @@ func (cmd *DurationCmd) from(res rueidis.RedisResult) {
 	cmd.SetErr(err)
 	if val > 0 {
 		cmd.SetVal(time.Duration(val) * cmd.precision)
+		cmd.setIsCacheHit(res.IsCacheHit())
 		return
 	}
 	cmd.SetVal(time.Duration(val))
@@ -499,9 +519,7 @@ type StatusCmd = StringCmd
 
 func newStatusCmd(res rueidis.RedisResult) *StatusCmd {
 	cmd := &StatusCmd{}
-	val, err := res.ToString()
-	cmd.SetErr(err)
-	cmd.SetVal(val)
+	cmd.from(res)
 	return cmd
 }
 
@@ -533,6 +551,7 @@ func (cmd *SliceCmd) from(res rueidis.RedisResult) {
 			vals[i] = arr
 		}
 		cmd.SetVal(vals)
+		cmd.setIsCacheHit(res.IsCacheHit())
 		return
 	}
 	for i, v := range arr {
@@ -673,6 +692,13 @@ type ZSliceCmd struct {
 
 func (cmd *ZSliceCmd) from(res rueidis.RedisResult) {
 	if cmd.single {
+		// ZPOPMAX and ZPOPMIN without a count reply with an empty array,
+		// instead of a single member and score, when the key doesn't exist.
+		if arr, err := res.ToArray(); err == nil && len(arr) == 0 {
+			cmd.SetVal([]Z{})
+			cmd.setIsCacheHit(res.IsCacheHit())
+			return
+		}
 		s, err := res.AsZScore()
 		if err != nil {
 			cmd.SetErr(err)
@@ -777,6 +803,15 @@ type KeyValueSliceCmd struct {
 
 func (cmd *KeyValueSliceCmd) from(res rueidis.RedisResult) {
 	arr, err := res.ToArray()
+	if len(arr) > 0 && !arr[0].IsArray() {
+		// RESP2 replies with [key, value, ...] instead of [[key, value], ...]
+		kv, err := res.AsStrSlice()
+		for i := 0; i+1 < len(kv); i += 2 {
+			cmd.val = append(cmd.val, KeyValue{Key: kv[i], Value: kv[i+1]})
+		}
+		cmd.SetErr(err)
+		return
+	}
 	for _, a := range arr {
 		kv, _ := a.AsStrSlice()
 		for i := 0; i < len(kv); i += 2 {
@@ -917,6 +952,63 @@ func newStringStringMapCmd(res rueidis.RedisResult) *StringStringMapCmd {
 	cmd := &StringStringMapCmd{}
 	cmd.from(res)
 	return cmd
+}
+
+type StringStringStringMapCmd struct {
+	baseCmd[map[string]map[string]string]
+}
+
+func (cmd *StringStringStringMapCmd) from(res rueidis.RedisResult) {
+	val, err := res.ToString()
+	cmd.SetErr(err)
+	if err != nil {
+		return
+	}
+	cmd.SetVal(parseInfoString(val))
+	cmd.setIsCacheHit(res.IsCacheHit())
+}
+
+func newStringStringStringMapCmd(res rueidis.RedisResult) *StringStringStringMapCmd {
+	cmd := &StringStringStringMapCmd{}
+	cmd.from(res)
+	return cmd
+}
+
+func parseInfoString(txt string) map[string]map[string]string {
+	out := make(map[string]map[string]string)
+	section := "default"
+	for _, l := range strings.Split(txt, "\n") {
+		line := strings.TrimSpace(l)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(line), "txt:") {
+			line = strings.TrimSpace(line[len("txt:"):])
+		}
+		if strings.HasPrefix(line, "#") {
+			sec := strings.TrimSpace(strings.TrimLeft(line, "#"))
+			if sec == "" {
+				section = "default"
+			} else {
+				section = sec
+			}
+			continue
+		}
+		parts := strings.SplitN(line, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		k := strings.TrimSpace(parts[0])
+		v := strings.TrimSpace(parts[1])
+		if k == "" {
+			continue
+		}
+		if _, ok := out[section]; !ok {
+			out[section] = make(map[string]string)
+		}
+		out[section][k] = v
+	}
+	return out
 }
 
 // Scan scans the results from the map into a destination struct. The map keys
@@ -1067,13 +1159,14 @@ func (cmd *XPendingCmd) from(res rueidis.RedisResult) {
 		cmd.SetErr(err)
 		return
 	}
+	// A group without pending entries has nil as its lower and higher IDs and consumers.
 	lower, err := arr[1].ToString()
-	if err != nil {
+	if err != nil && !rueidis.IsRedisNil(err) {
 		cmd.SetErr(err)
 		return
 	}
 	higher, err := arr[2].ToString()
-	if err != nil {
+	if err != nil && !rueidis.IsRedisNil(err) {
 		cmd.SetErr(err)
 		return
 	}
@@ -1083,7 +1176,7 @@ func (cmd *XPendingCmd) from(res rueidis.RedisResult) {
 		Higher: higher,
 	}
 	consumerArr, err := arr[3].ToArray()
-	if err != nil {
+	if err != nil && !rueidis.IsRedisNil(err) {
 		cmd.SetErr(err)
 		return
 	}
@@ -1968,7 +2061,7 @@ func (cmd *ClusterShardsCmd) from(res rueidis.RedisResult) {
 	}
 	val := make([]ClusterShard, 0, len(arr))
 	for _, v := range arr {
-		dict, err := v.ToMap()
+		dict, err := v.AsMap()
 		if err != nil {
 			cmd.SetErr(err)
 			return
@@ -1996,7 +2089,7 @@ func (cmd *ClusterShardsCmd) from(res rueidis.RedisResult) {
 			}
 			shard.Nodes = make([]Node, len(arr))
 			for i := 0; i < len(arr); i++ {
-				nodeMap, err := arr[i].ToMap()
+				nodeMap, err := arr[i].AsMap()
 				if err != nil {
 					cmd.SetErr(err)
 					return
@@ -2290,6 +2383,46 @@ type SetArgs struct {
 	KeepTTL  bool
 }
 
+// SetCondition is the condition for MSetEX
+type SetCondition string
+
+const (
+	// NX only sets the keys and their expiration if none exist
+	NX SetCondition = "NX"
+	// XX only sets the keys and their expiration if all already exist
+	XX SetCondition = "XX"
+)
+
+// ExpirationMode is the expiration mode for MSetEX
+type ExpirationMode string
+
+const (
+	// EX sets expiration in seconds
+	EX ExpirationMode = "EX"
+	// PX sets expiration in milliseconds
+	PX ExpirationMode = "PX"
+	// EXAT sets expiration as Unix timestamp in seconds
+	EXAT ExpirationMode = "EXAT"
+	// PXAT sets expiration as Unix timestamp in milliseconds
+	PXAT ExpirationMode = "PXAT"
+	// KEEPTTL keeps the existing TTL
+	KEEPTTL ExpirationMode = "KEEPTTL"
+	// PERSIST removes the existing TTL. Used by INCREX.
+	PERSIST ExpirationMode = "PERSIST"
+)
+
+// ExpirationOption provides expiration options
+type ExpirationOption struct {
+	Mode  ExpirationMode
+	Value int64
+}
+
+// MSetEXArgs provides arguments for the MSetEX function
+type MSetEXArgs struct {
+	Condition  SetCondition
+	Expiration *ExpirationOption
+}
+
 type BitCount struct {
 	Unit       string // Stores BIT or BYTE
 	Start, End int64
@@ -2378,6 +2511,52 @@ type XAutoClaimArgs struct {
 	Consumer string
 	MinIdle  time.Duration
 	Count    int64
+}
+
+// XNACK modes. See [XNackArgs.Mode].
+const (
+	XNackModeSilent = "SILENT"
+	XNackModeFail   = "FAIL"
+	XNackModeFatal  = "FATAL"
+)
+
+// XNackArgs represents the arguments for the XNACK command (Redis >= 8.8).
+//
+// XNACK negatively acknowledges one or more messages in a consumer group's
+// Pending Entries List (PEL), releasing them back to the group so they can be
+// redelivered to another consumer via XREADGROUP.
+type XNackArgs struct {
+	Stream string
+	Group  string
+
+	// Mode controls how the delivery counter is adjusted for each NACKed entry.
+	// Must be one of [XNackModeSilent], [XNackModeFail], or [XNackModeFatal]:
+	//   - SILENT: the consumer is shutting down or experiencing internal errors
+	//     unrelated to the message. The delivery counter is decremented by 1,
+	//     undoing the increment that happened when the message was delivered.
+	//   - FAIL: the consumer could not process the message (e.g. insufficient
+	//     memory), but another consumer might succeed. The delivery counter is
+	//     left unchanged.
+	//   - FATAL: the message is invalid or suspected malicious. The delivery
+	//     counter is set to MAXINT, which will immediately move the message to
+	//     the Dead Letter Queue (DLQ) if one is configured for the group.
+	Mode string
+
+	// IDs is the list of message IDs to NACK. All IDs must already be in the
+	// group's PEL (i.e. previously delivered via XREADGROUP), unless Force is set.
+	IDs []string
+
+	// RetryCount sets the delivery counter to an explicit value, overriding the
+	// counter adjustment that would otherwise be applied by Mode.
+	// Leave nil to let Mode control the counter (the common case).
+	RetryCount *uint64
+
+	// Force allows NACKing message IDs that are not yet in the group's PEL,
+	// creating new unowned NACKed PEL entries for them directly.
+	// This is analogous to the FORCE flag in XCLAIM.
+	// Primarily used internally by Redis during AOF rewrite to reconstruct
+	// NACKed entries, but can also be used to manually inject entries.
+	Force bool
 }
 
 type XMessage struct {
@@ -2913,7 +3092,7 @@ type TopKInfoCmd struct {
 
 func (cmd *TopKInfoCmd) from(res rueidis.RedisResult) {
 	info := TopKInfo{}
-	m, err := res.ToMap()
+	m, err := res.AsMap()
 	if err != nil {
 		cmd.err = err
 		return
@@ -4908,7 +5087,9 @@ func stringToClientInfo(txt string) (*ClientInfo, error) {
 				case 'T':
 					info.Flags |= ClientNoTouch
 				default:
-					return nil, fmt.Errorf("redis: unexpected client info flags(%s)", string(val[i]))
+					// Forward compatibility: servers can return client-flag characters this client
+					// does not recognize (new flags are added over time). Skip them instead of failing,
+					// matching the skip-unknown-fields behavior of client list/info.
 				}
 			}
 		case "db":
@@ -5049,11 +5230,10 @@ func (cmd *ACLLogCmd) from(res rueidis.RedisResult) {
 			case "timestamp-last-updated":
 				entry.TimestampLastUpdated, err = attr.AsInt64()
 			}
-		}
-
-		if err != nil {
-			cmd.SetErr(err)
-			return
+			if err != nil {
+				cmd.SetErr(err)
+				return
+			}
 		}
 		logEntries = append(logEntries, &entry)
 	}
@@ -5154,6 +5334,79 @@ func (cmd *ClusterLinksCmd) Val() []ClusterLink {
 
 func (cmd *ClusterLinksCmd) Result() ([]ClusterLink, error) {
 	return cmd.Val(), cmd.Err()
+}
+
+type Latency struct {
+	Name   string
+	Time   time.Time
+	Latest time.Duration
+	Max    time.Duration
+}
+
+type LatencyCmd struct {
+	baseCmd[[]Latency]
+}
+
+func (cmd *LatencyCmd) from(res rueidis.RedisResult) {
+	arr, err := res.ToArray()
+	if err != nil {
+		cmd.SetErr(err)
+		return
+	}
+
+	latencies := make([]Latency, 0, len(arr))
+
+	for _, entry := range arr {
+		fields, err := entry.ToArray()
+		if err != nil {
+			cmd.SetErr(err)
+			return
+		}
+
+		if len(fields) < 4 {
+			cmd.SetErr(fmt.Errorf("redis: got %d elements in latency latest, expected at least 4", len(fields)))
+			return
+		}
+
+		name, err := fields[0].ToString()
+		if err != nil {
+			cmd.SetErr(err)
+			return
+		}
+
+		timestamp, err := fields[1].AsInt64()
+		if err != nil {
+			cmd.SetErr(err)
+			return
+		}
+
+		latest, err := fields[2].AsInt64()
+		if err != nil {
+			cmd.SetErr(err)
+			return
+		}
+
+		max, err := fields[3].AsInt64()
+		if err != nil {
+			cmd.SetErr(err)
+			return
+		}
+
+		latencies = append(latencies, Latency{
+			Name:   name,
+			Time:   time.Unix(timestamp, 0),
+			Latest: time.Duration(latest) * time.Millisecond,
+			Max:    time.Duration(max) * time.Millisecond,
+		})
+	}
+
+	cmd.SetVal(latencies)
+}
+
+func newLatencyCmd(res rueidis.RedisResult) *LatencyCmd {
+	cmd := &LatencyCmd{}
+	cmd.from(res)
+	return cmd
 }
 
 type SlowLog struct {

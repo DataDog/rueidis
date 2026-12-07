@@ -679,6 +679,558 @@ availability_zone:us-west-1a
 		n1.Close()
 		n2.Close()
 	})
+	t.Run("Auth Credentials Refresh RESP3", func(t *testing.T) {
+		n1, n2 := net.Pipe()
+		mock := &redisMock{buf: bufio.NewReader(n2), conn: n2, t: t}
+		refreshDone := make(chan struct{})
+		go func() {
+			mock.Expect("HELLO", "3", "AUTH", "ua", "pa").
+				Reply(slicemsg(
+					'%',
+					[]RedisMessage{
+						strmsg('+', "proto"),
+						{typ: ':', intlen: 3},
+					},
+				))
+			mock.Expect("CLIENT", "TRACKING", "ON", "OPTIN").
+				ReplyString("OK")
+			mock.Expect("CLIENT", "SETINFO", "LIB-NAME", LibName).
+				ReplyError("UNKNOWN COMMAND")
+			mock.Expect("CLIENT", "SETINFO", "LIB-VER", LibVer).
+				ReplyError("UNKNOWN COMMAND")
+			mock.Expect("AUTH", "ua", "pa2").
+				ReplyString("OK")
+			close(refreshDone)
+		}()
+		var calls atomic.Int64
+		p, err := newPipe(context.Background(), func(ctx context.Context) (net.Conn, error) { return n1, nil }, &ClientOption{
+			AuthCredentialsFn: func(context AuthCredentialsContext) (AuthCredentials, error) {
+				if calls.Add(1) == 1 {
+					return AuthCredentials{Username: "ua", Password: "pa", RefreshAfter: time.Now().Add(10 * time.Millisecond)}, nil
+				}
+				return AuthCredentials{Username: "ua", Password: "pa2"}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("pipe setup failed: %v", err)
+		}
+		select {
+		case <-refreshDone:
+		case <-time.After(time.Second):
+			t.Fatal("auth refresh did not run")
+		}
+		p.Close()
+		mock.Close()
+		n1.Close()
+		n2.Close()
+	})
+	t.Run("Auth Credentials Refresh RESP3 Default User", func(t *testing.T) {
+		n1, n2 := net.Pipe()
+		mock := &redisMock{buf: bufio.NewReader(n2), conn: n2, t: t}
+		refreshDone := make(chan struct{})
+		go func() {
+			mock.Expect("HELLO", "3", "AUTH", "default", "pa").
+				Reply(slicemsg(
+					'%',
+					[]RedisMessage{
+						strmsg('+', "proto"),
+						{typ: ':', intlen: 3},
+					},
+				))
+			mock.Expect("CLIENT", "TRACKING", "ON", "OPTIN").
+				ReplyString("OK")
+			mock.Expect("CLIENT", "SETINFO", "LIB-NAME", LibName).
+				ReplyError("UNKNOWN COMMAND")
+			mock.Expect("CLIENT", "SETINFO", "LIB-VER", LibVer).
+				ReplyError("UNKNOWN COMMAND")
+			mock.Expect("AUTH", "default", "pa2").
+				ReplyString("OK")
+			close(refreshDone)
+		}()
+		var calls atomic.Int64
+		p, err := newPipe(context.Background(), func(ctx context.Context) (net.Conn, error) { return n1, nil }, &ClientOption{
+			AuthCredentialsFn: func(context AuthCredentialsContext) (AuthCredentials, error) {
+				if calls.Add(1) == 1 {
+					return AuthCredentials{Password: "pa", RefreshAfter: time.Now().Add(10 * time.Millisecond)}, nil
+				}
+				return AuthCredentials{Password: "pa2"}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("pipe setup failed: %v", err)
+		}
+		select {
+		case <-refreshDone:
+		case <-time.After(time.Second):
+			t.Fatal("auth refresh did not run")
+		}
+		p.Close()
+		mock.Close()
+		n1.Close()
+		n2.Close()
+	})
+	t.Run("Auth Credentials Refresh RESP2", func(t *testing.T) {
+		n1, n2 := net.Pipe()
+		mock := &redisMock{buf: bufio.NewReader(n2), conn: n2, t: t}
+		refreshDone := make(chan struct{})
+		go func() {
+			mock.Expect("HELLO", "3", "AUTH", "ua", "pa").
+				ReplyError("ERR unknown command `HELLO`")
+			mock.Expect("CLIENT", "SETINFO", "LIB-NAME", LibName).
+				ReplyError("UNKNOWN COMMAND")
+			mock.Expect("CLIENT", "SETINFO", "LIB-VER", LibVer).
+				ReplyError("UNKNOWN COMMAND")
+			mock.Expect("AUTH", "ua", "pa").
+				ReplyString("OK")
+			mock.Expect("HELLO", "2").
+				Reply(slicemsg(
+					'%',
+					[]RedisMessage{
+						strmsg('+', "proto"),
+						{typ: ':', intlen: 2},
+					},
+				))
+			mock.Expect("CLIENT", "SETINFO", "LIB-NAME", LibName).
+				ReplyError("UNKNOWN COMMAND")
+			mock.Expect("CLIENT", "SETINFO", "LIB-VER", LibVer).
+				ReplyError("UNKNOWN COMMAND")
+			mock.Expect("AUTH", "ua", "pa2").
+				ReplyString("OK")
+			close(refreshDone)
+		}()
+		var calls atomic.Int64
+		p, err := newPipe(context.Background(), func(ctx context.Context) (net.Conn, error) { return n1, nil }, &ClientOption{
+			DisableCache: true,
+			AuthCredentialsFn: func(context AuthCredentialsContext) (AuthCredentials, error) {
+				if calls.Add(1) == 1 {
+					return AuthCredentials{Username: "ua", Password: "pa", RefreshAfter: time.Now().Add(10 * time.Millisecond)}, nil
+				}
+				return AuthCredentials{Username: "ua", Password: "pa2"}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("pipe setup failed: %v", err)
+		}
+		select {
+		case <-refreshDone:
+		case <-time.After(time.Second):
+			t.Fatal("auth refresh did not run")
+		}
+		p.Close()
+		mock.Close()
+		n1.Close()
+		n2.Close()
+	})
+	t.Run("Auth Credentials Refresh NoBg Pool Lifecycle", func(t *testing.T) {
+		n1, n2 := net.Pipe()
+		mock := &redisMock{buf: bufio.NewReader(n2), conn: n2, t: t}
+		refreshDone := make(chan struct{})
+		go func() {
+			mock.Expect("HELLO", "3", "AUTH", "ua", "pa").
+				Reply(slicemsg(
+					'%',
+					[]RedisMessage{
+						strmsg('+', "proto"),
+						{typ: ':', intlen: 3},
+					},
+				))
+			mock.Expect("CLIENT", "TRACKING", "ON", "OPTIN").
+				ReplyString("OK")
+			mock.Expect("CLIENT", "SETINFO", "LIB-NAME", LibName).
+				ReplyError("UNKNOWN COMMAND")
+			mock.Expect("CLIENT", "SETINFO", "LIB-VER", LibVer).
+				ReplyError("UNKNOWN COMMAND")
+			mock.Expect("AUTH", "ua", "pa2").
+				ReplyString("OK")
+			close(refreshDone)
+		}()
+		var calls atomic.Int64
+		pool := newPool(1, deadFn(), 0, 0, func(ctx context.Context) wire {
+			p, err := newPipeNoBg(ctx, func(context.Context) (net.Conn, error) { return n1, nil }, &ClientOption{
+				AuthCredentialsFn: func(context AuthCredentialsContext) (AuthCredentials, error) {
+					if calls.Add(1) == 1 {
+						return AuthCredentials{Username: "ua", Password: "pa", RefreshAfter: time.Now().Add(10 * time.Millisecond)}, nil
+					}
+					return AuthCredentials{Username: "ua", Password: "pa2"}, nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("pipe setup failed: %v", err)
+			}
+			return p
+		})
+		p := pool.Acquire(context.Background()).(*pipe)
+		time.Sleep(50 * time.Millisecond)
+		if calls.Load() != 1 {
+			t.Fatalf("auth refresh ran while the pool had checked out the pipe, got %d calls", calls.Load())
+		}
+		pool.Store(p)
+		select {
+		case <-refreshDone:
+		case <-time.After(time.Second):
+			t.Fatal("auth refresh did not run after the pipe returned to the pool")
+		}
+		pool.Close()
+		mock.Close()
+		n1.Close()
+		n2.Close()
+	})
+	t.Run("Auth Credentials Refresh Stops After Exit", func(t *testing.T) {
+		n1, n2 := net.Pipe()
+		mock := &redisMock{buf: bufio.NewReader(n2), conn: n2, t: t}
+		go func() {
+			mock.Expect("HELLO", "3", "AUTH", "ua", "pa").
+				Reply(slicemsg(
+					'%',
+					[]RedisMessage{
+						strmsg('+', "proto"),
+						{typ: ':', intlen: 3},
+					},
+				))
+			mock.Expect("CLIENT", "TRACKING", "ON", "OPTIN").
+				ReplyString("OK")
+			mock.Expect("CLIENT", "SETINFO", "LIB-NAME", LibName).
+				ReplyError("UNKNOWN COMMAND")
+			mock.Expect("CLIENT", "SETINFO", "LIB-VER", LibVer).
+				ReplyError("UNKNOWN COMMAND")
+		}()
+		var calls atomic.Int64
+		p, err := newPipe(context.Background(), func(ctx context.Context) (net.Conn, error) { return n1, nil }, &ClientOption{
+			AuthCredentialsFn: func(context AuthCredentialsContext) (AuthCredentials, error) {
+				if calls.Add(1) == 1 {
+					return AuthCredentials{Username: "ua", Password: "pa", RefreshAfter: time.Now().Add(20 * time.Millisecond)}, nil
+				}
+				return AuthCredentials{Username: "ua", Password: "pa2"}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("pipe setup failed: %v", err)
+		}
+		p._exit(ErrClosing)
+		time.Sleep(100 * time.Millisecond)
+		if calls.Load() != 1 {
+			t.Fatalf("auth refresh should stop after pipe exit, got %d calls", calls.Load())
+		}
+		p.Close()
+		mock.Close()
+		n1.Close()
+		n2.Close()
+	})
+	t.Run("Auth Credentials Refresh Stops After NoBg Close", func(t *testing.T) {
+		n1, n2 := net.Pipe()
+		mock := &redisMock{buf: bufio.NewReader(n2), conn: n2, t: t}
+		go func() {
+			mock.Expect("HELLO", "3", "AUTH", "ua", "pa").
+				Reply(slicemsg(
+					'%',
+					[]RedisMessage{
+						strmsg('+', "proto"),
+						{typ: ':', intlen: 3},
+					},
+				))
+			mock.Expect("CLIENT", "TRACKING", "ON", "OPTIN").
+				ReplyString("OK")
+			mock.Expect("CLIENT", "SETINFO", "LIB-NAME", LibName).
+				ReplyError("UNKNOWN COMMAND")
+			mock.Expect("CLIENT", "SETINFO", "LIB-VER", LibVer).
+				ReplyError("UNKNOWN COMMAND")
+		}()
+		var calls atomic.Int64
+		p, err := newPipeNoBg(context.Background(), func(ctx context.Context) (net.Conn, error) { return n1, nil }, &ClientOption{
+			AuthCredentialsFn: func(context AuthCredentialsContext) (AuthCredentials, error) {
+				calls.Add(1)
+				return AuthCredentials{Username: "ua", Password: "pa", RefreshAfter: time.Now().Add(20 * time.Millisecond)}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("pipe setup failed: %v", err)
+		}
+		p.Close()
+		time.Sleep(100 * time.Millisecond)
+		if calls.Load() != 1 {
+			t.Fatalf("auth refresh should stop after no-background pipe close, got %d calls", calls.Load())
+		}
+		mock.Close()
+		n1.Close()
+		n2.Close()
+	})
+	t.Run("Auth Credentials Refresh Runs While Checked Out", func(t *testing.T) {
+		n1, n2 := net.Pipe()
+		mock := &redisMock{buf: bufio.NewReader(n2), conn: n2, t: t}
+		refreshDone := make(chan struct{})
+		go func() {
+			mock.Expect("HELLO", "3", "AUTH", "ua", "pa").
+				Reply(slicemsg(
+					'%',
+					[]RedisMessage{
+						strmsg('+', "proto"),
+						{typ: ':', intlen: 3},
+					},
+				))
+			mock.Expect("CLIENT", "TRACKING", "ON", "OPTIN").
+				ReplyString("OK")
+			mock.Expect("CLIENT", "SETINFO", "LIB-NAME", LibName).
+				ReplyError("UNKNOWN COMMAND")
+			mock.Expect("CLIENT", "SETINFO", "LIB-VER", LibVer).
+				ReplyError("UNKNOWN COMMAND")
+			mock.Expect("AUTH", "ua", "pa2").
+				ReplyString("OK")
+			close(refreshDone)
+		}()
+		var calls atomic.Int64
+		p, err := newPipe(context.Background(), func(ctx context.Context) (net.Conn, error) { return n1, nil }, &ClientOption{
+			AuthCredentialsFn: func(context AuthCredentialsContext) (AuthCredentials, error) {
+				if calls.Add(1) == 1 {
+					return AuthCredentials{Username: "ua", Password: "pa", RefreshAfter: time.Now().Add(10 * time.Millisecond)}, nil
+				}
+				return AuthCredentials{Username: "ua", Password: "pa2"}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("pipe setup failed: %v", err)
+		}
+		// A pipe checked out from a pool, as by Dedicate, keeps refreshing.
+		if !p.StopTimer() {
+			t.Fatal("StopTimer returned false")
+		}
+		select {
+		case <-refreshDone:
+		case <-time.After(time.Second):
+			t.Fatal("auth refresh did not run while the pipe was checked out")
+		}
+		p.ResetTimer()
+		p.Close()
+		mock.Close()
+		n1.Close()
+		n2.Close()
+	})
+	t.Run("Auth Credentials Refresh Behind Blocking Command", func(t *testing.T) {
+		n1, n2 := net.Pipe()
+		mock := &redisMock{buf: bufio.NewReader(n2), conn: n2, t: t}
+		blocked := make(chan struct{})
+		unblock := make(chan struct{})
+		refreshDone := make(chan struct{})
+		go func() {
+			mock.Expect("HELLO", "3", "AUTH", "ua", "pa").
+				Reply(slicemsg(
+					'%',
+					[]RedisMessage{
+						strmsg('+', "proto"),
+						{typ: ':', intlen: 3},
+					},
+				))
+			mock.Expect("CLIENT", "TRACKING", "ON", "OPTIN").
+				ReplyString("OK")
+			mock.Expect("CLIENT", "SETINFO", "LIB-NAME", LibName).
+				ReplyError("UNKNOWN COMMAND")
+			mock.Expect("CLIENT", "SETINFO", "LIB-VER", LibVer).
+				ReplyError("UNKNOWN COMMAND")
+			blpop := mock.Expect("BLPOP", "k", "0")
+			close(blocked)
+			<-unblock
+			blpop.Reply(slicemsg('*', []RedisMessage{strmsg('+', "k"), strmsg('+', "v")}))
+			// The AUTH that timed out behind BLPOP is still applied.
+			mock.Expect("AUTH", "ua", "pa2").
+				ReplyString("OK")
+			mock.Expect("PING").
+				ReplyString("PONG")
+			close(refreshDone)
+		}()
+		far := time.Now().Add(time.Hour)
+		var calls atomic.Int64
+		p, err := newPipe(context.Background(), func(ctx context.Context) (net.Conn, error) { return n1, nil }, &ClientOption{
+			ConnWriteTimeout: 20 * time.Millisecond,
+			AuthCredentialsFn: func(context AuthCredentialsContext) (AuthCredentials, error) {
+				if calls.Add(1) == 1 {
+					return AuthCredentials{Username: "ua", Password: "pa", RefreshAfter: time.Now().Add(time.Hour)}, nil
+				}
+				return AuthCredentials{Username: "ua", Password: "pa2", RefreshAfter: far}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("pipe setup failed: %v", err)
+		}
+		blpopDone := make(chan error, 1)
+		go func() {
+			blpopDone <- p.Do(context.Background(), cmds.NewBlockingCompleted([]string{"BLPOP", "k", "0"})).Error()
+		}()
+		<-blocked
+		now := time.Now()
+		p.authRefreshAt.Store(&now)
+		p.authTimer.Reset(0)
+		// The AUTH hits ConnWriteTimeout behind BLPOP. The refresh must still
+		// schedule the next one and keep the pipe open.
+		deadline := time.After(time.Second)
+		for at := p.authRefreshAt.Load(); !at.Equal(far); at = p.authRefreshAt.Load() {
+			select {
+			case <-deadline:
+				t.Fatal("auth refresh did not finish behind the blocking command")
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+		if err := p.Error(); err != nil {
+			t.Fatalf("auth refresh closed the pipe behind a blocking command: %v", err)
+		}
+		close(unblock)
+		if err := <-blpopDone; err != nil {
+			t.Fatalf("unexpected blpop err %v", err)
+		}
+		if err := p.Do(context.Background(), cmds.PingCmd).Error(); err != nil {
+			t.Fatalf("unexpected ping err %v", err)
+		}
+		select {
+		case <-refreshDone:
+		case <-time.After(time.Second):
+			t.Fatal("queued AUTH was not applied after the blocking command")
+		}
+		p.Close()
+		mock.Close()
+		n1.Close()
+		n2.Close()
+	})
+	t.Run("Auth Credentials Refresh Timeout Keeps Pipe", func(t *testing.T) {
+		// On a pipelining pipe, as every pub/sub pipe is, an AUTH that hits
+		// ConnWriteTimeout does not close the pipe, and its late reply is
+		// consumed.
+		n1, n2 := net.Pipe()
+		mock := &redisMock{buf: bufio.NewReader(n2), conn: n2, t: t}
+		refreshRead := make(chan struct{})
+		authReply := make(chan struct{})
+		refreshDone := make(chan struct{})
+		go func() {
+			mock.Expect("HELLO", "3", "AUTH", "ua", "pa").
+				Reply(slicemsg(
+					'%',
+					[]RedisMessage{
+						strmsg('+', "proto"),
+						{typ: ':', intlen: 3},
+					},
+				))
+			mock.Expect("CLIENT", "TRACKING", "ON", "OPTIN").
+				ReplyString("OK")
+			mock.Expect("CLIENT", "SETINFO", "LIB-NAME", LibName).
+				ReplyError("UNKNOWN COMMAND")
+			mock.Expect("CLIENT", "SETINFO", "LIB-VER", LibVer).
+				ReplyError("UNKNOWN COMMAND")
+			auth := mock.Expect("AUTH", "ua", "pa2")
+			close(refreshRead)
+			<-authReply
+			auth.ReplyString("OK")
+			mock.Expect("PING").
+				ReplyString("PONG")
+			close(refreshDone)
+		}()
+		far := time.Now().Add(time.Hour)
+		var calls atomic.Int64
+		p, err := newPipe(context.Background(), func(ctx context.Context) (net.Conn, error) { return n1, nil }, &ClientOption{
+			ConnWriteTimeout: 20 * time.Millisecond,
+			AlwaysPipelining: true,
+			AuthCredentialsFn: func(context AuthCredentialsContext) (AuthCredentials, error) {
+				if calls.Add(1) == 1 {
+					return AuthCredentials{Username: "ua", Password: "pa", RefreshAfter: time.Now().Add(10 * time.Millisecond)}, nil
+				}
+				return AuthCredentials{Username: "ua", Password: "pa2", RefreshAfter: far}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("pipe setup failed: %v", err)
+		}
+		select {
+		case <-refreshRead:
+		case <-time.After(time.Second):
+			t.Fatal("auth refresh command was not sent")
+		}
+		// The mock holds the reply past ConnWriteTimeout.
+		deadline := time.After(time.Second)
+		for at := p.authRefreshAt.Load(); !at.Equal(far); at = p.authRefreshAt.Load() {
+			if err := p.Error(); err != nil {
+				t.Fatalf("auth refresh timeout closed the pipe: %v", err)
+			}
+			select {
+			case <-deadline:
+				t.Fatal("auth refresh did not finish")
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+		close(authReply)
+		if err := p.Do(context.Background(), cmds.PingCmd).Error(); err != nil {
+			t.Fatalf("unexpected ping err %v", err)
+		}
+		select {
+		case <-refreshDone:
+		case <-time.After(time.Second):
+			t.Fatal("late AUTH reply was not consumed")
+		}
+		p.Close()
+		mock.Close()
+		n1.Close()
+		n2.Close()
+	})
+	t.Run("Auth Credentials Refresh Rejected Keeps Pipe", func(t *testing.T) {
+		// A rejected AUTH, as a subscribed RESP2 connection or Valkey 8.1 to
+		// 9.x with module auth reply, leaves the pipe open with its current
+		// credentials and schedules the next refresh.
+		n1, n2 := net.Pipe()
+		mock := &redisMock{buf: bufio.NewReader(n2), conn: n2, t: t}
+		refreshDone := make(chan struct{})
+		go func() {
+			mock.Expect("HELLO", "3", "AUTH", "ua", "pa").
+				Reply(slicemsg(
+					'%',
+					[]RedisMessage{
+						strmsg('+', "proto"),
+						{typ: ':', intlen: 3},
+					},
+				))
+			mock.Expect("CLIENT", "TRACKING", "ON", "OPTIN").
+				ReplyString("OK")
+			mock.Expect("CLIENT", "SETINFO", "LIB-NAME", LibName).
+				ReplyError("UNKNOWN COMMAND")
+			mock.Expect("CLIENT", "SETINFO", "LIB-VER", LibVer).
+				ReplyError("UNKNOWN COMMAND")
+			mock.Expect("AUTH", "ua", "pa2").
+				ReplyError("ERR Can't execute 'auth': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context")
+			mock.Expect("PING").
+				ReplyString("PONG")
+			close(refreshDone)
+		}()
+		far := time.Now().Add(time.Hour)
+		var calls atomic.Int64
+		p, err := newPipe(context.Background(), func(ctx context.Context) (net.Conn, error) { return n1, nil }, &ClientOption{
+			AuthCredentialsFn: func(context AuthCredentialsContext) (AuthCredentials, error) {
+				if calls.Add(1) == 1 {
+					return AuthCredentials{Username: "ua", Password: "pa", RefreshAfter: time.Now().Add(10 * time.Millisecond)}, nil
+				}
+				return AuthCredentials{Username: "ua", Password: "pa2", RefreshAfter: far}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("pipe setup failed: %v", err)
+		}
+		deadline := time.After(time.Second)
+		for at := p.authRefreshAt.Load(); !at.Equal(far); at = p.authRefreshAt.Load() {
+			if err := p.Error(); err != nil {
+				t.Fatalf("rejected auth refresh closed the pipe: %v", err)
+			}
+			select {
+			case <-deadline:
+				t.Fatal("auth refresh did not finish")
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+		if err := p.Do(context.Background(), cmds.PingCmd).Error(); err != nil {
+			t.Fatalf("unexpected ping err %v", err)
+		}
+		select {
+		case <-refreshDone:
+		case <-time.After(time.Second):
+			t.Fatal("pipe unusable after the rejected auth refresh")
+		}
+		p.Close()
+		mock.Close()
+		n1.Close()
+		n2.Close()
+	})
 	t.Run("With DisableClientSetInfo", func(t *testing.T) {
 		n1, n2 := net.Pipe()
 		mock := &redisMock{buf: bufio.NewReader(n2), conn: n2, t: t}
@@ -744,6 +1296,39 @@ availability_zone:us-west-1a
 		n1.Close()
 		n2.Close()
 	})
+}
+
+func TestNewPipeSkipsContextWithTimeoutWhenParentDeadlineIsTighter(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	n1, n2 := net.Pipe()
+	mock := &redisMock{buf: bufio.NewReader(n2), conn: n2, t: t}
+	go func() {
+		mock.Expect("HELLO", "3").
+			Reply(slicemsg(
+				'%',
+				[]RedisMessage{
+					strmsg('+', "proto"),
+					{typ: ':', intlen: 3},
+				},
+			))
+		mock.Expect("CLIENT", "TRACKING", "ON", "OPTIN").
+			ReplyString("OK")
+		mock.Expect("CLIENT", "SETINFO", "LIB-NAME", LibName).
+			ReplyString("OK")
+		mock.Expect("CLIENT", "SETINFO", "LIB-VER", LibVer).
+			ReplyString("OK")
+	}()
+	parent, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	p, err := newPipe(parent, func(ctx context.Context) (net.Conn, error) { return n1, nil }, &ClientOption{})
+	if err != nil {
+		t.Fatalf("pipe setup failed: %v", err)
+	}
+	go func() { mock.Expect("PING").ReplyString("OK") }()
+	p.Close()
+	mock.Close()
+	n1.Close()
+	n2.Close()
 }
 
 func TestNewRESP2Pipe(t *testing.T) {
@@ -1203,6 +1788,56 @@ func TestBlockWriteWithNoMaxFlushDelay(t *testing.T) {
 	}
 }
 
+func TestWriteWithYieldBeforeFlush(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	p, mock, cancel, _ := setup(t, ClientOption{
+		AlwaysPipelining: true,
+		YieldBeforeFlush: true,
+	})
+	defer cancel()
+	times := 2000
+	wg := sync.WaitGroup{}
+	wg.Add(times)
+
+	for range times {
+		go func() {
+			defer wg.Done()
+			ExpectOK(t, p.Do(context.Background(), cmds.NewCompleted([]string{"PING"})))
+		}()
+	}
+	for range times {
+		mock.Expect("PING").ReplyString("OK")
+	}
+	wg.Wait()
+}
+
+func TestBlockWriteWithYieldBeforeFlush(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	p, mock, cancel, _ := setup(t, ClientOption{
+		AlwaysPipelining: true,
+		YieldBeforeFlush: true,
+	})
+	defer cancel()
+	times := 2000
+	wg := sync.WaitGroup{}
+	wg.Add(times)
+
+	for range times {
+		go func() {
+			defer wg.Done()
+			for _, resp := range p.DoMulti(context.Background(),
+				cmds.NewBlockingCompleted([]string{"PING"}),
+				cmds.NewBlockingCompleted([]string{"PING"})).s {
+				ExpectOK(t, resp)
+			}
+		}()
+	}
+	for range times {
+		mock.Expect("PING").ReplyString("OK").Expect("PING").ReplyString("OK")
+	}
+	wg.Wait()
+}
+
 func TestWriteMultiFlush(t *testing.T) {
 	defer ShouldNotLeak(SetupLeakDetection())
 	p, mock, cancel, _ := setup(t, ClientOption{})
@@ -1380,6 +2015,29 @@ func TestDoStreamRecycleDestinationFull(t *testing.T) {
 	}
 }
 
+func TestDoStreamChunkedDestinationFull(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	p, mock, cancel, _ := setup(t, ClientOption{})
+	defer cancel()
+	go func() {
+		mock.Expect("GET", "a")
+		_, _ = io.WriteString(mock.conn, "$?\r\n;4\r\nHell\r\n;5\r\no wor\r\n;1\r\nd\r\n;0\r\n")
+	}()
+	conns := newPool(1, nil, 0, 0, nil)
+	s := p.DoStream(context.Background(), conns, cmds.NewCompleted([]string{"GET", "a"}))
+	buf := &limitedbuffer{buf: make([]byte, 1)}
+	n, err := s.WriteTo(buf)
+	if n != 1 || err != io.EOF || buf.String() != "H" {
+		t.Fatalf("unexpected stream result: n=%d, err=%v, data=%q", n, err, buf.String())
+	}
+	if s.HasNext() {
+		t.Fatal("stream should stop after an incomplete response")
+	}
+	if p.Error() == nil {
+		t.Fatal("pipe with unread response chunks must be closed")
+	}
+}
+
 func TestDoMultiStreamRecycle(t *testing.T) {
 	defer ShouldNotLeak(SetupLeakDetection())
 	p, mock, cancel, _ := setup(t, ClientOption{})
@@ -1487,6 +2145,143 @@ func TestPanicOnProtocolBug(t *testing.T) {
 	}()
 
 	p._backgroundRead()
+}
+
+// waitPipeClosed fails the test instead of hanging when the background worker never finishes.
+func waitPipeClosed(t *testing.T, p *pipe) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for atomic.LoadInt32(&p.state) != 4 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the pipe is not closed in time, state: %d", atomic.LoadInt32(&p.state))
+		}
+		time.Sleep(time.Millisecond * 10)
+	}
+}
+
+func TestBackgroundSkipReadWrite(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	p, mock, _, closeConn := setup(t, ClientOption{})
+	defer closeConn() // also releases the mock when an assertion below fails
+	p.conn = &halfClosedConn{Conn: p.conn}
+
+	// a command queued while the sync path still owned the connection
+	p.incrWaits()
+	ch, _ := p.queue.PutOne(context.Background(), cmds.PingCmd)
+
+	// the sync path has given up on its command, marked the pipe as failed and closed the connection
+	p.error.CompareAndSwap(nil, &errs{error: os.ErrDeadlineExceeded})
+	p.conn.Close()
+	p.backgroundSkipReadWrite()
+
+	replied := make(chan struct{})
+	go func() {
+		mock.Expect().ReplyString("late reply")
+		close(replied)
+	}()
+
+	// the queued command is still answered with the pipe error
+	select {
+	case resp := <-ch:
+		if err := resp.Error(); !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("unexpected err %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the queued command is not answered in time")
+	}
+	p.decrWaits()
+	waitPipeClosed(t, p)
+	select {
+	case <-p.close:
+	default:
+		t.Fatalf("p.close should be closed without _backgroundWrite")
+	}
+	// but nothing is read from the connection
+	select {
+	case <-replied:
+		t.Fatalf("the late reply should not be read from a failed pipe")
+	case <-time.After(time.Millisecond * 100):
+	}
+
+	closeConn()
+	<-replied
+}
+
+// halfClosedConn keeps the connection readable after Close. A tls.Conn behaves like this for
+// the sync path when another goroutine, such as the ping timer, is already inside Close writing
+// the close_notify alert: the second Close returns immediately while the socket is still open.
+type halfClosedConn struct {
+	net.Conn
+}
+
+func (c *halfClosedConn) Close() error {
+	return nil
+}
+
+// testNoProtocolBugOnLateReplyAfterSyncTimeout lets do, which must send n PING commands through
+// a sync path, time out, and then delivers a late reply on the connection that is still readable.
+func testNoProtocolBugOnLateReplyAfterSyncTimeout(t *testing.T, p *pipe, mock *redisMock, closeConn func(), n int, do func() error) {
+	defer closeConn() // also releases the mock when an assertion below fails
+	p.timeout = 50 * time.Millisecond
+	p.conn = &halfClosedConn{Conn: p.conn}
+
+	replied := make(chan struct{})
+	go func() {
+		for i := 0; i < n; i++ {
+			mock.Expect("PING")
+		}
+		time.Sleep(p.timeout * 3) // reply after the sync path has timed out
+		mock.Expect().ReplyString("PONG")
+		close(replied)
+	}()
+
+	if err := do(); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("unexpected err %v", err)
+	}
+
+	// without the fix, the background worker started by the sync path reads the late PONG and panics
+	select {
+	case <-replied:
+		t.Fatalf("the late reply should not be read from a failed pipe")
+	case <-time.After(p.timeout * 6):
+	}
+
+	closeConn()
+	<-replied
+	waitPipeClosed(t, p)
+}
+
+func TestNoProtocolBugOnLateReplyAfterSyncTimeout(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	p, mock, _, closeConn := setup(t, ClientOption{})
+	testNoProtocolBugOnLateReplyAfterSyncTimeout(t, p, mock, closeConn, 1, func() error {
+		return p.Do(context.Background(), cmds.PingCmd).Error()
+	})
+}
+
+func TestNoProtocolBugOnLateReplyAfterSyncTimeoutMulti(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	p, mock, _, closeConn := setup(t, ClientOption{})
+	testNoProtocolBugOnLateReplyAfterSyncTimeout(t, p, mock, closeConn, 2, func() error {
+		resps := p.DoMulti(context.Background(), cmds.PingCmd, cmds.PingCmd).s
+		for _, resp := range resps[1:] {
+			if err := resp.Error(); !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Errorf("unexpected err %v", err)
+			}
+		}
+		return resps[0].Error()
+	})
+}
+
+func TestNoProtocolBugOnLateReplyAfterSyncTimeoutRacingClose(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	p, mock, _, closeConn := setup(t, ClientOption{})
+	// Close() or ConnLifetime expiry has already stored its error, so the sync path loses the
+	// CompareAndSwap on p.error. The decision to skip reading must not depend on the error value.
+	p.error.Store(errClosing)
+	testNoProtocolBugOnLateReplyAfterSyncTimeout(t, p, mock, closeConn, 1, func() error {
+		return p.Do(context.Background(), cmds.PingCmd).Error()
+	})
 }
 
 func TestResponseSequenceWithPushMessageInjected(t *testing.T) {
@@ -1991,6 +2786,9 @@ func TestClientSideCachingMGet(t *testing.T) {
 
 func TestClientSideCachingJSONMGet(t *testing.T) {
 	defer ShouldNotLeak(SetupLeakDetection())
+	// JSON.MGET single-key entries share the cache command of the equivalent
+	// JSON.GET, which is length-prefixed since cache keys became unambiguous.
+	jsonGetCmd := cmds.MGetCacheCmd(Cacheable(cmds.NewMGetCompleted([]string{"JSON.MGET", "a1", "$"})))
 	p, mock, cancel, _ := setup(t, ClientOption{})
 	defer cancel()
 
@@ -2043,13 +2841,13 @@ func TestClientSideCachingJSONMGet(t *testing.T) {
 				t.Errorf("unexpected cached mget response, expected %v, got %v", i+1, v.intlen)
 			}
 		}
-		if ttl := p.cache.(*lru).GetTTL("a1", "JSON.GET$"); !roughly(ttl, time.Second) {
+		if ttl := p.cache.(*lru).GetTTL("a1", jsonGetCmd); !roughly(ttl, time.Second) {
 			t.Errorf("unexpected ttl %v", ttl)
 		}
-		if ttl := p.cache.(*lru).GetTTL("a2", "JSON.GET$"); !roughly(ttl, time.Second*2) {
+		if ttl := p.cache.(*lru).GetTTL("a2", jsonGetCmd); !roughly(ttl, time.Second*2) {
 			t.Errorf("unexpected ttl %v", ttl)
 		}
-		if ttl := p.cache.(*lru).GetTTL("a3", "JSON.GET$"); !roughly(ttl, time.Second*3) {
+		if ttl := p.cache.(*lru).GetTTL("a3", jsonGetCmd); !roughly(ttl, time.Second*3) {
 			t.Errorf("unexpected ttl %v", ttl)
 		}
 		if v.IsCacheHit() {
@@ -2092,7 +2890,7 @@ func TestClientSideCachingJSONMGet(t *testing.T) {
 	}()
 
 	for {
-		if p.cache.(*lru).GetTTL("a1", "JSON.GET$") == -2 && p.cache.(*lru).GetTTL("a3", "JSON.GET$") == -2 {
+		if p.cache.(*lru).GetTTL("a1", jsonGetCmd) == -2 && p.cache.(*lru).GetTTL("a3", jsonGetCmd) == -2 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -2112,13 +2910,13 @@ func TestClientSideCachingJSONMGet(t *testing.T) {
 	if arr[2].intlen != 30 {
 		t.Errorf("unexpected cached mget response, expected %v, got %v", 30, arr[2].intlen)
 	}
-	if ttl := p.cache.(*lru).GetTTL("a1", "JSON.GET$"); !roughly(ttl, time.Second*10) {
+	if ttl := p.cache.(*lru).GetTTL("a1", jsonGetCmd); !roughly(ttl, time.Second*10) {
 		t.Errorf("unexpected ttl %v", ttl)
 	}
-	if ttl := p.cache.(*lru).GetTTL("a2", "JSON.GET$"); !roughly(ttl, time.Second*2) {
+	if ttl := p.cache.(*lru).GetTTL("a2", jsonGetCmd); !roughly(ttl, time.Second*2) {
 		t.Errorf("unexpected ttl %v", ttl)
 	}
-	if ttl := p.cache.(*lru).GetTTL("a3", "JSON.GET$"); !roughly(ttl, time.Second*30) {
+	if ttl := p.cache.(*lru).GetTTL("a3", jsonGetCmd); !roughly(ttl, time.Second*30) {
 		t.Errorf("unexpected ttl %v", ttl)
 	}
 }
@@ -3538,6 +4336,58 @@ func TestPubSub(t *testing.T) {
 		cancel()
 	})
 
+	t.Run("PubSub Subscribe return hook", func(t *testing.T) {
+		ctx, ctxCancel := context.WithCancel(context.Background())
+		p, mock, cancel, _ := setup(t, ClientOption{})
+
+		activate := builder.Subscribe().Channel("1").Build()
+		deactivate := builder.Unsubscribe().Channel("1").Build()
+		go func() {
+			mock.Expect(activate.Commands()...).Reply(
+				slicemsg('>', []RedisMessage{
+					strmsg('+', "subscribe"),
+					strmsg('+', "1"),
+					{typ: ':', intlen: 1},
+				}),
+				slicemsg('>', []RedisMessage{
+					strmsg('+', "message"),
+					strmsg('+', "1"),
+					strmsg('+', "2"),
+				}),
+			)
+			mock.Expect(deactivate.Commands()...).Expect(cmds.PingCmd.Commands()...).Reply(
+				slicemsg('>', []RedisMessage{
+					strmsg('+', "unsubscribe"),
+					strmsg('+', "1"),
+					{typ: ':', intlen: 0},
+				}),
+			).Reply(strmsg('+', "PONG"))
+		}()
+
+		hookCalled := false
+		ctx = WithOnReceiveReturnHook(ctx, func(err error, client CommandClient) error {
+			if errors.Is(err, context.Canceled) {
+				hookCalled = true
+				return client.Do(context.Background(), deactivate).Error()
+			}
+			return err
+		})
+
+		if err := p.Receive(ctx, activate, func(msg PubSubMessage) {
+			if msg.Channel == "1" && msg.Message == "2" {
+				ctxCancel()
+			}
+		}); err != nil {
+			t.Fatalf("unexpected err %v", err)
+		}
+
+		if !hookCalled {
+			t.Fatal("expected return hook to be called")
+		}
+
+		cancel()
+	})
+
 	t.Run("PubSub Subscribe Redis Error", func(t *testing.T) {
 		ctx := context.Background()
 		p, mock, cancel, _ := setup(t, ClientOption{})
@@ -4867,6 +5717,28 @@ func TestCloseWithPipeliningAndGracefulPeriodExceeded(t *testing.T) {
 	<-p.close
 }
 
+func TestCloseWithConcurrentWaiter(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	p, _, cancel, _ := setup(t, ClientOption{})
+	// A concurrent Close, or a Do that then sees the pipe stopping, has counted
+	// itself as a waiter before this Close does. So this Close neither starts
+	// the background worker nor can rely on a syncDo to start it.
+	p.incrWaits()
+	closed := make(chan struct{})
+	go func() {
+		p.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close hung without a background worker")
+	}
+	p.decrWaits()
+	<-p.close
+	cancel()
+}
+
 func TestAlreadyCanceledContext(t *testing.T) {
 	defer ShouldNotLeak(SetupLeakDetection())
 	p, _, close, closeConn := setup(t, ClientOption{})
@@ -5375,6 +6247,80 @@ func TestWriteDeadlineIsNoShorterThanContextDeadlineInSyncMode_DoBlocked(t *test
 	}
 
 	p.Close()
+}
+
+func TestBlockingDeadlineClosesPipeWithoutUnblockOnCancel_Do(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	p, mock, _, closeConn := setup(t, ClientOption{})
+	defer closeConn()
+
+	ctx, cancelCtx := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancelCtx()
+
+	go func() {
+		mock.Expect("BLPOP", "a", "0")
+	}()
+	if err := p.Do(ctx, cmds.NewBlockingCompleted([]string{"BLPOP", "a", "0"})).NonRedisError(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("unexpected err %v", err)
+	}
+	if err := p.Error(); err == nil {
+		t.Fatalf("the pipe should be closed by the deadline of a blocking cmd without UnblockOnCancel()")
+	}
+	p.Close()
+}
+
+func TestBlockingDeadlineKeepsPipeForUnblock_Do(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	p, mock, cancel, _ := setup(t, ClientOption{})
+	defer cancel()
+
+	ctx, cancelCtx := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancelCtx()
+
+	go func() {
+		mock.Expect("BLPOP", "a", "0")
+		<-ctx.Done()
+		mock.Expect().Reply(RedisMessage{typ: '_'}) // replied by a CLIENT UNBLOCK from another conn
+		mock.Expect("GET", "a").ReplyString("OK")
+	}()
+	if err := p.Do(ctx, cmds.NewBlockingCompleted([]string{"BLPOP", "a", "0"}).UnblockOnCancel()).NonRedisError(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("unexpected err %v", err)
+	}
+	if err := p.Error(); err != nil {
+		t.Fatalf("the pipe should not be closed by the deadline of a blocking cmd: %v", err)
+	}
+	if val, err := p.Do(context.Background(), cmds.NewCompleted([]string{"GET", "a"})).ToString(); err != nil || val != "OK" {
+		t.Fatalf("unexpected response %v %v", val, err)
+	}
+	for atomic.LoadInt32(&p.blcksig) != 0 {
+		t.Log("wait for the blcksig to be released")
+		time.Sleep(time.Millisecond * 10)
+	}
+}
+
+func TestBlockingCancelReleasesBlcksig_Do(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	p, mock, cancel, _ := setup(t, ClientOption{})
+	defer cancel()
+
+	ctx, cancelCtx := context.WithCancel(context.Background())
+	defer cancelCtx()
+
+	go func() {
+		mock.Expect("BLPOP", "a", "0")
+		cancelCtx()
+	}()
+	if err := p.Do(ctx, cmds.NewBlockingCompleted([]string{"BLPOP", "a", "0"})).NonRedisError(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("unexpected err %v", err)
+	}
+	if v := atomic.LoadInt32(&p.blcksig); v != 1 {
+		t.Fatalf("the blcksig should be held until the abandoned blocking cmd is replied, got %v", v)
+	}
+	mock.Expect().Reply(RedisMessage{typ: '_'})
+	for atomic.LoadInt32(&p.blcksig) != 0 {
+		t.Log("wait for the blcksig to be released")
+		time.Sleep(time.Millisecond * 10)
+	}
 }
 
 func TestOngoingDeadlineShortContextInSyncMode_DoMulti(t *testing.T) {
@@ -6055,5 +7001,1052 @@ func TestPipe_BackgroundPing_RapidConnectDisconnect(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 
 		_ = p
+	}
+}
+
+// =============================================================================
+// Cacheable.ToStaticTTL (no MULTI/PTTL/EXEC wrapper) — opt-in CSC tests.
+// =============================================================================
+
+func TestClientSideCachingStaticClientTTL(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	p, mock, cancel, _ := setup(t, ClientOption{})
+	defer cancel()
+
+	expectWire := func(resp string) {
+		mock.Expect("CLIENT", "CACHING", "YES").
+			Expect("GET", "a").
+			ReplyString("OK").
+			ReplyString(resp)
+	}
+	invalidate := func(keys RedisMessage) {
+		mock.Expect().Reply(slicemsg(
+			'>',
+			[]RedisMessage{
+				strmsg('+', "invalidate"),
+				keys,
+			},
+		))
+	}
+
+	ctx := context.Background()
+
+	go func() { expectWire("1") }()
+
+	miss := uint64(0)
+	hits := uint64(0)
+	times := 500
+	wg := sync.WaitGroup{}
+	wg.Add(times)
+	for i := 0; i < times; i++ {
+		go func() {
+			defer wg.Done()
+			v, _ := p.DoCache(ctx, Cacheable(cmds.NewCompleted([]string{"GET", "a"})).ToStaticTTL(), 10*time.Second).ToMessage()
+			if v.string() != "1" {
+				t.Errorf("unexpected cached result, expected %v, got %v", "1", v.string())
+			}
+			if v.IsCacheHit() {
+				atomic.AddUint64(&hits, 1)
+			} else {
+				atomic.AddUint64(&miss, 1)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if v := atomic.LoadUint64(&miss); v != 1 {
+		t.Fatalf("expected 1 cache miss, got %v", v)
+	}
+	if v := atomic.LoadUint64(&hits); v != uint64(times-1) {
+		t.Fatalf("expected %v cache hits, got %v", times-1, v)
+	}
+
+	invalidate(slicemsg('*', []RedisMessage{strmsg('+', "a")}))
+	go func() { expectWire("2") }()
+	for {
+		if v, _ := p.DoCache(ctx, Cacheable(cmds.NewCompleted([]string{"GET", "a"})).ToStaticTTL(), time.Second).ToMessage(); v.string() == "2" {
+			break
+		}
+		t.Logf("waiting for invalidation to apply")
+	}
+}
+
+func TestClientSideCachingStaticClientTTLDoMultiCache(t *testing.T) {
+	t.Run("Hit", func(t *testing.T) {
+		defer ShouldNotLeak(SetupLeakDetection())
+		p, mock, cancel, _ := setup(t, ClientOption{})
+		defer cancel()
+		ctx := context.Background()
+
+		go func() {
+			mock.Expect("CLIENT", "CACHING", "YES").
+				Expect("GET", "a").
+				Expect("CLIENT", "CACHING", "YES").
+				Expect("GET", "b").
+				ReplyString("OK").
+				ReplyString("av").
+				ReplyString("OK").
+				ReplyString("bv")
+		}()
+
+		results := p.DoMultiCache(ctx,
+			CT(Cacheable(cmds.NewCompleted([]string{"GET", "a"})).ToStaticTTL(), 10*time.Second),
+			CT(Cacheable(cmds.NewCompleted([]string{"GET", "b"})).ToStaticTTL(), 10*time.Second),
+		)
+		for i, want := range []string{"av", "bv"} {
+			v, err := results.s[i].ToMessage()
+			if err != nil {
+				t.Fatalf("unexpected err at %d: %v", i, err)
+			}
+			if v.string() != want {
+				t.Fatalf("at %d: expected %q got %q", i, want, v.string())
+			}
+			if v.IsCacheHit() {
+				t.Fatalf("at %d: first call must be a miss", i)
+			}
+		}
+
+		results2 := p.DoMultiCache(ctx,
+			CT(Cacheable(cmds.NewCompleted([]string{"GET", "a"})).ToStaticTTL(), 10*time.Second),
+			CT(Cacheable(cmds.NewCompleted([]string{"GET", "b"})).ToStaticTTL(), 10*time.Second),
+		)
+		for i, want := range []string{"av", "bv"} {
+			v, _ := results2.s[i].ToMessage()
+			if v.string() != want {
+				t.Fatalf("hit at %d: expected %q got %q", i, want, v.string())
+			}
+			if !v.IsCacheHit() {
+				t.Fatalf("at %d: second call must be a cache hit", i)
+			}
+		}
+	})
+
+	t.Run("PartialError", func(t *testing.T) {
+		defer ShouldNotLeak(SetupLeakDetection())
+		p, mock, cancel, _ := setup(t, ClientOption{})
+		defer cancel()
+		ctx := context.Background()
+
+		go func() {
+			mock.Expect("CLIENT", "CACHING", "YES").
+				Expect("GET", "a").
+				Expect("CLIENT", "CACHING", "YES").
+				Expect("GET", "b").
+				Expect("CLIENT", "CACHING", "YES").
+				Expect("GET", "c").
+				ReplyString("OK").
+				ReplyString("av").
+				ReplyString("OK").
+				ReplyError("WRONGTYPE Operation against a key holding the wrong kind of value").
+				ReplyString("OK").
+				ReplyString("cv")
+		}()
+
+		results := p.DoMultiCache(ctx,
+			CT(Cacheable(cmds.NewCompleted([]string{"GET", "a"})).ToStaticTTL(), 10*time.Second),
+			CT(Cacheable(cmds.NewCompleted([]string{"GET", "b"})).ToStaticTTL(), 10*time.Second),
+			CT(Cacheable(cmds.NewCompleted([]string{"GET", "c"})).ToStaticTTL(), 10*time.Second),
+		)
+		if v, _ := results.s[0].ToMessage(); v.string() != "av" {
+			t.Fatalf("result[0]: expected av, got %q", v.string())
+		}
+		if err := results.s[1].Error(); err == nil {
+			t.Fatalf("result[1]: expected WRONGTYPE error, got nil")
+		}
+		if v, _ := results.s[2].ToMessage(); v.string() != "cv" {
+			t.Fatalf("result[2]: expected cv, got %q", v.string())
+		}
+
+		// Errored slot must have been cancelled (not left pending); a re-read must fire a fresh wire trip.
+		go func() {
+			mock.Expect("CLIENT", "CACHING", "YES").
+				Expect("GET", "b").
+				ReplyString("OK").
+				ReplyString("bv2")
+		}()
+		v, err := p.DoCache(ctx, Cacheable(cmds.NewCompleted([]string{"GET", "b"})).ToStaticTTL(), 10*time.Second).ToMessage()
+		if err != nil {
+			t.Fatalf("re-read after partial error: %v", err)
+		}
+		if v.string() != "bv2" {
+			t.Fatalf("expected bv2 on re-read, got %q", v.string())
+		}
+
+		results2 := p.DoMultiCache(ctx,
+			CT(Cacheable(cmds.NewCompleted([]string{"GET", "a"})).ToStaticTTL(), 10*time.Second),
+			CT(Cacheable(cmds.NewCompleted([]string{"GET", "c"})).ToStaticTTL(), 10*time.Second),
+		)
+		for i, want := range []string{"av", "cv"} {
+			v, _ := results2.s[i].ToMessage()
+			if v.string() != want || !v.IsCacheHit() {
+				t.Fatalf("client-side cache hit[%d]: want %q hit=true, got %q hit=%v", i, want, v.string(), v.IsCacheHit())
+			}
+		}
+	})
+
+	t.Run("MixedHitMiss", func(t *testing.T) {
+		defer ShouldNotLeak(SetupLeakDetection())
+		p, mock, cancel, _ := setup(t, ClientOption{})
+		defer cancel()
+		ctx := context.Background()
+
+		go func() {
+			mock.Expect("CLIENT", "CACHING", "YES").
+				Expect("GET", "a").
+				Expect("CLIENT", "CACHING", "YES").
+				Expect("GET", "c").
+				ReplyString("OK").
+				ReplyString("av").
+				ReplyString("OK").
+				ReplyString("cv")
+		}()
+		_ = p.DoMultiCache(ctx,
+			CT(Cacheable(cmds.NewCompleted([]string{"GET", "a"})).ToStaticTTL(), 10*time.Second),
+			CT(Cacheable(cmds.NewCompleted([]string{"GET", "c"})).ToStaticTTL(), 10*time.Second),
+		)
+
+		// Now [a, b, c] — a and c hit the client-side cache; only b on the wire.
+		go func() {
+			mock.Expect("CLIENT", "CACHING", "YES").
+				Expect("GET", "b").
+				ReplyString("OK").
+				ReplyString("bv")
+		}()
+		results := p.DoMultiCache(ctx,
+			CT(Cacheable(cmds.NewCompleted([]string{"GET", "a"})).ToStaticTTL(), 10*time.Second),
+			CT(Cacheable(cmds.NewCompleted([]string{"GET", "b"})).ToStaticTTL(), 10*time.Second),
+			CT(Cacheable(cmds.NewCompleted([]string{"GET", "c"})).ToStaticTTL(), 10*time.Second),
+		)
+		for i, want := range []string{"av", "bv", "cv"} {
+			v, _ := results.s[i].ToMessage()
+			if v.string() != want {
+				t.Fatalf("result[%d]: expected %q got %q", i, want, v.string())
+			}
+		}
+		if v, _ := results.s[0].ToMessage(); !v.IsCacheHit() {
+			t.Fatalf("result[0] (a) must be a client-side cache hit")
+		}
+		if v, _ := results.s[1].ToMessage(); v.IsCacheHit() {
+			t.Fatalf("result[1] (b) must be initial miss")
+		}
+		if v, _ := results.s[2].ToMessage(); !v.IsCacheHit() {
+			t.Fatalf("result[2] (c) must be a client-side cache hit")
+		}
+	})
+}
+
+// TestClientSideCachingStaticClientTTLDoMultiCacheWireUnchanged is the
+// regression guard: without the ctx flag, DoMultiCache MUST still emit the
+// standard [OPT_IN, MULTI, PTTL, cmd, EXEC] x N wire.
+func TestClientSideCachingStaticClientTTLDoMultiCacheWireUnchanged(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	p, mock, cancel, _ := setup(t, ClientOption{})
+	defer cancel()
+
+	go func() {
+		mock.Expect("CLIENT", "CACHING", "YES").
+			Expect("MULTI").
+			Expect("PTTL", "a").
+			Expect("GET", "a").
+			Expect("EXEC").
+			Expect("CLIENT", "CACHING", "YES").
+			Expect("MULTI").
+			Expect("PTTL", "b").
+			Expect("GET", "b").
+			Expect("EXEC").
+			ReplyString("OK").
+			ReplyString("OK").
+			ReplyString("QUEUED").
+			ReplyString("QUEUED").
+			Reply(slicemsg('*', []RedisMessage{
+				{typ: ':', intlen: 1000},
+				strmsg('$', "av"),
+			})).
+			ReplyString("OK").
+			ReplyString("OK").
+			ReplyString("QUEUED").
+			ReplyString("QUEUED").
+			Reply(slicemsg('*', []RedisMessage{
+				{typ: ':', intlen: 1000},
+				strmsg('$', "bv"),
+			}))
+	}()
+
+	results := p.DoMultiCache(context.Background(),
+		CT(Cacheable(cmds.NewCompleted([]string{"GET", "a"})), 10*time.Second),
+		CT(Cacheable(cmds.NewCompleted([]string{"GET", "b"})), 10*time.Second),
+	)
+	for i, want := range []string{"av", "bv"} {
+		v, _ := results.s[i].ToMessage()
+		if v.string() != want || v.IsCacheHit() {
+			t.Fatalf("result[%d]: want %q miss, got %q hit=%v", i, want, v.string(), v.IsCacheHit())
+		}
+	}
+
+	results2 := p.DoMultiCache(context.Background(),
+		CT(Cacheable(cmds.NewCompleted([]string{"GET", "a"})), 10*time.Second),
+		CT(Cacheable(cmds.NewCompleted([]string{"GET", "b"})), 10*time.Second),
+	)
+	for i, want := range []string{"av", "bv"} {
+		v, _ := results2.s[i].ToMessage()
+		if v.string() != want || !v.IsCacheHit() {
+			t.Fatalf("hit[%d]: want %q hit=true, got %q hit=%v", i, want, v.string(), v.IsCacheHit())
+		}
+	}
+}
+
+// TestClientSideCachingStaticClientTTLInvalidation proves the invalidation
+// race window is closed: a CLIENT TRACKING push that arrives right after a
+// reply must purge the just-committed client-side cache entry.
+func TestClientSideCachingStaticClientTTLInvalidation(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	p, mock, cancel, _ := setup(t, ClientOption{})
+	defer cancel()
+
+	ctx := context.Background()
+
+	go func() {
+		mock.Expect("CLIENT", "CACHING", "YES").
+			Expect("GET", "k").
+			ReplyString("OK").
+			ReplyString("v1")
+		mock.Expect().Reply(slicemsg(
+			'>',
+			[]RedisMessage{
+				strmsg('+', "invalidate"),
+				slicemsg('*', []RedisMessage{strmsg('+', "k")}),
+			},
+		))
+	}()
+
+	v, err := p.DoCache(ctx, Cacheable(cmds.NewCompleted([]string{"GET", "k"})).ToStaticTTL(), 10*time.Second).ToMessage()
+	if err != nil || v.string() != "v1" {
+		t.Fatalf("first read: %q / %v", v.string(), err)
+	}
+
+	go func() {
+		mock.Expect("CLIENT", "CACHING", "YES").
+			Expect("GET", "k").
+			ReplyString("OK").
+			ReplyString("v2")
+	}()
+	deadline := time.After(2 * time.Second)
+	for {
+		v, _ := p.DoCache(ctx, Cacheable(cmds.NewCompleted([]string{"GET", "k"})).ToStaticTTL(), 10*time.Second).ToMessage()
+		if v.string() == "v2" {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("invalidation never applied; still reading %q", v.string())
+		default:
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+}
+
+// TestClientSideCachingStaticClientTTLNilReply verifies that a Redis nil
+// reply (absent key) caches and serves from the client-side cache,
+// identical to standard CSC.
+func TestClientSideCachingStaticClientTTLNilReply(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	p, mock, cancel, _ := setup(t, ClientOption{})
+	defer cancel()
+
+	ctx := context.Background()
+
+	go func() {
+		mock.Expect("CLIENT", "CACHING", "YES").
+			Expect("GET", "absent").
+			ReplyString("OK").
+			Reply(RedisMessage{typ: typeNull})
+	}()
+	_ = p.DoCache(ctx, Cacheable(cmds.NewCompleted([]string{"GET", "absent"})).ToStaticTTL(), 10*time.Second)
+
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 1*time.Second)
+	defer cancel2()
+	r2 := p.DoCache(ctx2, Cacheable(cmds.NewCompleted([]string{"GET", "absent"})).ToStaticTTL(), 10*time.Second)
+	v2, err2 := r2.ToMessage()
+	if err2 != nil && err2 != Nil {
+		t.Fatalf("second DoCache: err=%v (likely deadlock — nil reply was not cached)", err2)
+	}
+	if !v2.IsCacheHit() {
+		t.Errorf("second DoCache: expected IsCacheHit=true on a cached nil")
+	}
+}
+
+// TestClientSideCachingStaticClientTTLArrayReplyAtGate is the gate-ordering
+// regression guard. In a multi-key DoMultiCache batch where a cacheable cmd
+// returns an array reply of length >= 2 (e.g. LRANGE), the IsStaticTTL gate
+// MUST be checked before the standard CSC gate; otherwise the standard gate
+// fires incidentally on the array reply, the client-side cache Flight slot
+// leaks, and the next call deadlocks.
+func TestClientSideCachingStaticClientTTLArrayReplyAtGate(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	p, mock, cancel, _ := setup(t, ClientOption{})
+	defer cancel()
+
+	ctx := context.Background()
+
+	go func() {
+		mock.Expect("CLIENT", "CACHING", "YES").
+			Expect("LRANGE", "k1", "0", "-1").
+			Expect("CLIENT", "CACHING", "YES").
+			Expect("LRANGE", "k2", "0", "-1").
+			Expect("CLIENT", "CACHING", "YES").
+			Expect("LRANGE", "k3", "0", "-1").
+			ReplyString("OK").
+			Reply(slicemsg('*', []RedisMessage{
+				strmsg('$', "a1"),
+				strmsg('$', "a2"),
+			})).
+			ReplyString("OK").
+			Reply(slicemsg('*', []RedisMessage{
+				strmsg('$', "b1"),
+				strmsg('$', "b2"),
+				strmsg('$', "b3"),
+			})).
+			ReplyString("OK").
+			Reply(slicemsg('*', []RedisMessage{
+				strmsg('$', "c1"),
+				strmsg('$', "c2"),
+			}))
+	}()
+
+	results := p.DoMultiCache(ctx,
+		CT(Cacheable(cmds.NewCompleted([]string{"LRANGE", "k1", "0", "-1"})).ToStaticTTL(), 10*time.Second),
+		CT(Cacheable(cmds.NewCompleted([]string{"LRANGE", "k2", "0", "-1"})).ToStaticTTL(), 10*time.Second),
+		CT(Cacheable(cmds.NewCompleted([]string{"LRANGE", "k3", "0", "-1"})).ToStaticTTL(), 10*time.Second),
+	)
+	for i, want := range [][]string{{"a1", "a2"}, {"b1", "b2", "b3"}, {"c1", "c2"}} {
+		v, err := results.s[i].ToArray()
+		if err != nil {
+			t.Fatalf("result[%d]: %v", i, err)
+		}
+		if len(v) != len(want) {
+			t.Fatalf("result[%d]: expected len %d got %d", i, len(want), len(v))
+		}
+		for j, w := range want {
+			if v[j].string() != w {
+				t.Fatalf("result[%d][%d]: expected %q got %q", i, j, w, v[j].string())
+			}
+		}
+	}
+
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel2()
+	done := make(chan struct{})
+	var results2 *redisresults
+	go func() {
+		results2 = p.DoMultiCache(ctx2,
+			CT(Cacheable(cmds.NewCompleted([]string{"LRANGE", "k1", "0", "-1"})).ToStaticTTL(), 10*time.Second),
+			CT(Cacheable(cmds.NewCompleted([]string{"LRANGE", "k2", "0", "-1"})).ToStaticTTL(), 10*time.Second),
+			CT(Cacheable(cmds.NewCompleted([]string{"LRANGE", "k3", "0", "-1"})).ToStaticTTL(), 10*time.Second),
+		)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("second DoMultiCache deadlocked: standard CSC gate mis-fired on a static-TTL array reply, leaking the Flight slot")
+	}
+	for i := range results2.s {
+		v, _ := results2.s[i].ToMessage()
+		if !v.IsCacheHit() {
+			t.Errorf("result2[%d]: expected client-side cache hit, got miss", i)
+		}
+	}
+}
+
+// TestClientSideCachingStaticClientTTLNoLeakOnPreCancel asserts both: the
+// ctx.Canceled error is surfaced AND no Flight slot is leaked (a fresh
+// follow-up DoCache must not deadlock).
+func TestClientSideCachingStaticClientTTLNoLeakOnPreCancel(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	p, mock, cancel, _ := setup(t, ClientOption{})
+	defer cancel()
+
+	cancelledCtx, cancelCtx := context.WithCancel(context.Background())
+	cancelCtx()
+
+	results := p.DoMultiCache(cancelledCtx,
+		CT(Cacheable(cmds.NewCompleted([]string{"GET", "leak_k1"})).ToStaticTTL(), 10*time.Second),
+		CT(Cacheable(cmds.NewCompleted([]string{"GET", "leak_k2"})).ToStaticTTL(), 10*time.Second),
+	)
+	for i, r := range results.s {
+		if !errors.Is(r.err, context.Canceled) {
+			t.Errorf("result[%d]: expected context.Canceled, got %v", i, r.err)
+		}
+	}
+
+	// Follow-up DoCache with a fresh ctx must not deadlock on a leaked slot.
+	go func() {
+		mock.Expect("CLIENT", "CACHING", "YES").
+			Expect("GET", "leak_k1").
+			ReplyString("OK").
+			ReplyString("fresh-val")
+	}()
+
+	freshCtx, freshCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer freshCancel()
+	v, err := p.DoCache(freshCtx, Cacheable(cmds.NewCompleted([]string{"GET", "leak_k1"})).ToStaticTTL(), 10*time.Second).ToMessage()
+	if err != nil {
+		t.Fatalf("fresh DoCache: %v (likely a leaked Flight slot)", err)
+	}
+	if v.string() != "fresh-val" {
+		t.Fatalf("fresh DoCache: expected %q got %q", "fresh-val", v.string())
+	}
+}
+
+// TestClientSideCachingStaticClientTTLCleanupNoRaceWithReadLoop pins the
+// caller-side leak guard to only react to transport errors (.err), never
+// wire-level results that the read loop is responsible for. Otherwise the
+// caller-side cleanup could race the read loop's Update/Cancel.
+func TestClientSideCachingStaticClientTTLCleanupNoRaceWithReadLoop(t *testing.T) {
+	t.Run("OnNilReply", func(t *testing.T) {
+		defer ShouldNotLeak(SetupLeakDetection())
+		p, mock, cancel, _ := setup(t, ClientOption{})
+		defer cancel()
+		ctx := context.Background()
+
+		go func() {
+			mock.Expect("CLIENT", "CACHING", "YES").
+				Expect("GET", "nil_no_race").
+				ReplyString("OK").
+				Reply(RedisMessage{typ: typeNull})
+		}()
+		r1 := p.DoCache(ctx, Cacheable(cmds.NewCompleted([]string{"GET", "nil_no_race"})).ToStaticTTL(), 10*time.Second)
+		if _, err := r1.ToMessage(); err != nil && !errors.Is(err, Nil) {
+			t.Fatalf("first read: %v", err)
+		}
+
+		ctx2, cancel2 := context.WithTimeout(context.Background(), 1*time.Second)
+		defer cancel2()
+		v2, err2 := p.DoCache(ctx2, Cacheable(cmds.NewCompleted([]string{"GET", "nil_no_race"})).ToStaticTTL(), 10*time.Second).ToMessage()
+		if err2 != nil && !errors.Is(err2, Nil) {
+			t.Fatalf("second read: %v (caller-side Cancel may have raced the read-loop Update)", err2)
+		}
+		if !v2.IsCacheHit() {
+			t.Errorf("second read: expected IsCacheHit=true; nil reply must be cached, not cancelled by the caller side")
+		}
+	})
+
+	t.Run("OnWireError", func(t *testing.T) {
+		defer ShouldNotLeak(SetupLeakDetection())
+		p, mock, cancel, _ := setup(t, ClientOption{})
+		defer cancel()
+		ctx := context.Background()
+
+		go func() {
+			mock.Expect("CLIENT", "CACHING", "YES").
+				Expect("GET", "wrongtype_no_race").
+				ReplyString("OK").
+				ReplyError("WRONGTYPE Operation against a key holding the wrong kind of value")
+		}()
+		r1 := p.DoCache(ctx, Cacheable(cmds.NewCompleted([]string{"GET", "wrongtype_no_race"})).ToStaticTTL(), 10*time.Second)
+		if err := r1.Error(); err == nil {
+			t.Fatalf("first read: expected WRONGTYPE, got nil")
+		}
+
+		go func() {
+			mock.Expect("CLIENT", "CACHING", "YES").
+				Expect("GET", "wrongtype_no_race").
+				ReplyString("OK").
+				ReplyString("now-ok")
+		}()
+		ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel2()
+		v2, err2 := p.DoCache(ctx2, Cacheable(cmds.NewCompleted([]string{"GET", "wrongtype_no_race"})).ToStaticTTL(), 10*time.Second).ToMessage()
+		if err2 != nil {
+			t.Fatalf("second read: %v (Flight slot likely leaked)", err2)
+		}
+		if v2.string() != "now-ok" {
+			t.Fatalf("second read: expected %q got %q", "now-ok", v2.string())
+		}
+	})
+}
+
+// TestClientSideCachingStaticClientTTLDoCacheCancelOnTransportError exercises
+// the caller-side cleanup when DoMulti reports a transport error on the inner
+// cmd (resp.s[1].err non-nil — distinct from a wire-level RedisError). The
+// static-TTL DoCache path must Cancel() the Flight slot so a follow-up DoCache
+// on the same key takes a fresh wire trip rather than waiting on a stranded
+// slot.
+func TestClientSideCachingStaticClientTTLDoCacheCancelOnTransportError(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	p, mock, cancel, _ := setup(t, ClientOption{})
+	defer cancel()
+
+	cancelledCtx, cancelCtx := context.WithCancel(context.Background())
+	cancelCtx()
+
+	r := p.DoCache(cancelledCtx, Cacheable(cmds.NewCompleted([]string{"GET", "txerr_k"})).ToStaticTTL(), 10*time.Second)
+	if !errors.Is(r.err, context.Canceled) {
+		t.Fatalf("expected context.Canceled on transport error, got %v", r.err)
+	}
+
+	// Follow-up with fresh ctx must take a fresh wire trip — the slot was cancelled.
+	go func() {
+		mock.Expect("CLIENT", "CACHING", "YES").
+			Expect("GET", "txerr_k").
+			ReplyString("OK").
+			ReplyString("fresh")
+	}()
+	freshCtx, freshCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer freshCancel()
+	v, err := p.DoCache(freshCtx, Cacheable(cmds.NewCompleted([]string{"GET", "txerr_k"})).ToStaticTTL(), 10*time.Second).ToMessage()
+	if err != nil {
+		t.Fatalf("fresh DoCache: %v (likely a leaked Flight slot)", err)
+	}
+	if v.string() != "fresh" {
+		t.Fatalf("fresh DoCache: expected %q got %q", "fresh", v.string())
+	}
+}
+
+// TestClientSideCachingStaticClientTTLDoMultiCache_CustomCacheStore exercises
+// the non-LRU branch of DoMultiCache. When NewCacheStoreFn returns a custom
+// CacheStore (anything that isn't *lru, e.g. via NewSimpleCacheAdapter), the
+// missing-list build loop takes a separate per-key Flight() path instead of
+// the LRU's batch Flights() optimization; the skipMultiExec arm of that path
+// needs its own coverage.
+func TestClientSideCachingStaticClientTTLDoMultiCache_CustomCacheStore(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	p, mock, cancel, _ := setup(t, ClientOption{
+		NewCacheStoreFn: func(option CacheStoreOption) CacheStore {
+			return NewSimpleCacheAdapter(&simple{store: map[string]RedisMessage{}})
+		},
+	})
+	defer cancel()
+
+	go func() {
+		mock.Expect("CLIENT", "CACHING", "YES").
+			Expect("GET", "ak").
+			Expect("CLIENT", "CACHING", "YES").
+			Expect("GET", "bk").
+			ReplyString("OK").
+			ReplyString("av").
+			ReplyString("OK").
+			ReplyString("bv")
+	}()
+
+	results := p.DoMultiCache(context.Background(),
+		CT(Cacheable(cmds.NewCompleted([]string{"GET", "ak"})).ToStaticTTL(), 10*time.Second),
+		CT(Cacheable(cmds.NewCompleted([]string{"GET", "bk"})).ToStaticTTL(), 10*time.Second),
+	)
+	for i, want := range []string{"av", "bv"} {
+		v, err := results.s[i].ToMessage()
+		if err != nil {
+			t.Fatalf("at %d: %v", i, err)
+		}
+		if v.string() != want {
+			t.Fatalf("at %d: expected %q got %q", i, want, v.string())
+		}
+	}
+}
+
+// TestClientSideCachingStaticClientTTLDoMultiCacheMixedNoPollution pins
+// the all-or-nothing enforcement for DoMultiCache: when the batch contains
+// at least one untagged cmd, every cmd's wire-side Completed must have
+// staticTTLTag cleared. Otherwise the read loop's static-TTL gate fires on
+// the cmd's "QUEUED" reply inside MULTI/EXEC and Update()s the cache (and
+// resolves the Flight slot) with "QUEUED" before the standard CSC gate can
+// fill in the real EXEC-unwrapped value — leaving the cache permanently
+// polluted for the tagged-but-mixed key.
+func TestClientSideCachingStaticClientTTLDoMultiCacheMixedNoPollution(t *testing.T) {
+	defer ShouldNotLeak(SetupLeakDetection())
+	p, mock, cancel, _ := setup(t, ClientOption{})
+	defer cancel()
+
+	// Mixed batch: k1 tagged with .ToStaticTTL(), k2 untagged.
+	// Since not all are tagged, DoMultiCache picks the wrapped stride-5
+	// wire for the entire batch.
+	go func() {
+		mock.Expect("CLIENT", "CACHING", "YES").
+			Expect("MULTI").
+			Expect("PTTL", "k1").
+			Expect("GET", "k1").
+			Expect("EXEC").
+			Expect("CLIENT", "CACHING", "YES").
+			Expect("MULTI").
+			Expect("PTTL", "k2").
+			Expect("GET", "k2").
+			Expect("EXEC").
+			ReplyString("OK").
+			ReplyString("OK").
+			ReplyString("QUEUED").
+			ReplyString("QUEUED").
+			Reply(slicemsg('*', []RedisMessage{
+				{typ: ':', intlen: 10000},
+				strmsg('$', "v1"),
+			})).
+			ReplyString("OK").
+			ReplyString("OK").
+			ReplyString("QUEUED").
+			ReplyString("QUEUED").
+			Reply(slicemsg('*', []RedisMessage{
+				{typ: ':', intlen: 10000},
+				strmsg('$', "v2"),
+			}))
+	}()
+
+	results := p.DoMultiCache(context.Background(),
+		CT(Cacheable(cmds.NewCompleted([]string{"GET", "k1"})).ToStaticTTL(), 10*time.Second),
+		CT(Cacheable(cmds.NewCompleted([]string{"GET", "k2"})), 10*time.Second),
+	)
+
+	// First-pass results: both must be the real values.
+	for i, want := range []string{"v1", "v2"} {
+		v, err := results.s[i].ToMessage()
+		if err != nil {
+			t.Fatalf("first-pass result[%d]: err %v", i, err)
+		}
+		if v.string() != want {
+			t.Fatalf("first-pass result[%d]: got %q want %q", i, v.string(), want)
+		}
+	}
+
+	// Second pass — read each key. If the cache state for k1 is polluted
+	// with "QUEUED", we'd see it here. The mock has no more wire to serve,
+	// so a real cache hit returns instantly; a miss would deadlock the test.
+	r1 := p.DoCache(context.Background(),
+		Cacheable(cmds.NewCompleted([]string{"GET", "k1"})).ToStaticTTL(),
+		10*time.Second).val
+	if r1.string() != "v1" {
+		t.Fatalf("k1 cache state after mixed batch: got %q want %q (pollution)", r1.string(), "v1")
+	}
+
+	r2 := p.DoCache(context.Background(),
+		Cacheable(cmds.NewCompleted([]string{"GET", "k2"})),
+		10*time.Second).val
+	if r2.string() != "v2" {
+		t.Fatalf("k2 cache state: got %q want %q", r2.string(), "v2")
+	}
+}
+
+func TestDisableCacheStaticClientTTLDoMultiCache(t *testing.T) {
+	t.Run("Success", func(t *testing.T) {
+		p, mock, cancel, _ := setup(t, ClientOption{DisableCache: true})
+		defer cancel()
+
+		go func() {
+			mock.Expect("GET", "a").
+				Expect("GET", "b").
+				ReplyString("av").
+				ReplyString("bv")
+		}()
+
+		ctx, cancelCtx := context.WithCancel(context.Background())
+		defer cancelCtx()
+		results := p.DoMultiCache(ctx,
+			CT(Cacheable(cmds.NewCompleted([]string{"GET", "a"})).ToStaticTTL(), time.Second),
+			CT(Cacheable(cmds.NewCompleted([]string{"GET", "b"})).ToStaticTTL(), time.Second),
+		)
+		for i, want := range []string{"av", "bv"} {
+			got, err := results.s[i].ToString()
+			if err != nil || got != want {
+				t.Fatalf("result[%d]: got %q / %v, want %q", i, got, err, want)
+			}
+		}
+	})
+
+	t.Run("RedisError", func(t *testing.T) {
+		p, mock, cancel, _ := setup(t, ClientOption{DisableCache: true})
+		defer cancel()
+
+		go func() {
+			mock.Expect("GET", "a").
+				Expect("GET", "b").
+				ReplyString("av").
+				ReplyError("WRONGTYPE Operation against a key holding the wrong kind of value")
+		}()
+
+		ctx, cancelCtx := context.WithCancel(context.Background())
+		defer cancelCtx()
+		results := p.DoMultiCache(ctx,
+			CT(Cacheable(cmds.NewCompleted([]string{"GET", "a"})).ToStaticTTL(), time.Second),
+			CT(Cacheable(cmds.NewCompleted([]string{"GET", "b"})).ToStaticTTL(), time.Second),
+		)
+		if got, err := results.s[0].ToString(); err != nil || got != "av" {
+			t.Fatalf("result[0]: got %q / %v", got, err)
+		}
+		err := results.s[1].Error()
+		if _, ok := err.(*RedisError); !ok {
+			t.Fatal("result[1]: expected Redis error")
+		}
+	})
+}
+
+func TestDisableCacheStaticClientTTLDoCache(t *testing.T) {
+	p, mock, cancel, _ := setup(t, ClientOption{DisableCache: true})
+	defer cancel()
+
+	go func() {
+		mock.Expect("GET", "k").ReplyString("value")
+	}()
+
+	ctx, cancelCtx := context.WithCancel(context.Background())
+	defer cancelCtx()
+	got, err := p.DoCache(ctx,
+		Cacheable(cmds.NewCompleted([]string{"GET", "k"})).ToStaticTTL(), time.Second).ToString()
+	if err != nil || got != "value" {
+		t.Fatalf("got %q / %v", got, err)
+	}
+}
+
+func setupLifetimeNoBg(t *testing.T, lifetime time.Duration) (*pipe, func()) {
+	t.Helper()
+	return setupLifetimePipe(t, lifetime, true, false)
+}
+
+func setupLifetimePipe(t *testing.T, lifetime time.Duration, noBg, peerEOF bool) (*pipe, func()) {
+	t.Helper()
+	client, server := net.Pipe()
+	mock := &redisMock{t: t, buf: bufio.NewReader(server), conn: server}
+	go func() {
+		mock.Expect("HELLO", "3").Reply(slicemsg('%', []RedisMessage{
+			strmsg('+', "proto"), {typ: ':', intlen: 3},
+		}))
+		if peerEOF {
+			server.Close()
+		} else if !noBg {
+			mock.Expect("PING").ReplyString("OK")
+		}
+	}()
+	constructor := newPipe
+	if noBg {
+		constructor = newPipeNoBg
+	}
+	p, err := constructor(context.Background(), func(context.Context) (net.Conn, error) {
+		return client, nil
+	}, &ClientOption{ConnLifetime: lifetime, DisableCache: true, ClientSetInfo: []string{}, AlwaysPipelining: !noBg})
+	if err != nil {
+		client.Close()
+		server.Close()
+		t.Fatal(err)
+	}
+	return p, func() { client.Close(); server.Close() }
+}
+
+func TestLifetimeTimerStopsOnClose(t *testing.T) {
+	for _, peerClosed := range []bool{false, true} {
+		name := "explicit close"
+		if peerClosed {
+			name = "peer EOF"
+		}
+		t.Run(name, func(t *testing.T) {
+			p, mock, closePipe, closeConn := setup(t, ClientOption{ConnLifetime: time.Hour})
+			defer closeConn()
+			defer p.lftmTimer.Stop()
+			if peerClosed {
+				p.background()
+				mock.Close()
+				waitPipeClosed(t, p)
+			} else {
+				closePipe()
+			}
+			if p.lftmTimer.Stop() {
+				t.Fatal("closed pipe still has a pending lifetime timer")
+			}
+			p.ResetTimer()
+			if p.lftmTimer.Stop() {
+				t.Fatal("ResetTimer rearmed a closed pipe")
+			}
+		})
+	}
+}
+
+func TestLifetimeTimerNoBgClose(t *testing.T) {
+	p, closeConn := setupLifetimeNoBg(t, time.Hour)
+	defer closeConn()
+	defer p.lftmTimer.Stop()
+	p.Close()
+	if p.lftmTimer.Stop() {
+		t.Fatal("closed no-background pipe still has a pending lifetime timer")
+	}
+}
+
+func TestLifetimeTimerTinyLifetime(t *testing.T) {
+	for range 200 {
+		p, closeConn := setupLifetimeNoBg(t, time.Nanosecond)
+		deadline := time.Now().Add(time.Second)
+		for p.Error() == nil && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		if p.Error() != errConnExpired {
+			closeConn()
+			t.Fatalf("tiny lifetime did not expire: %v", p.Error())
+		}
+		p.Close()
+		closeConn()
+	}
+}
+
+func TestLifetimeTimerPoolLifecycle(t *testing.T) {
+	var closeConn func()
+	pool := newPool(1, deadFn(), 0, 0, func(context.Context) wire {
+		p, closeFn := setupLifetimeNoBg(t, time.Hour)
+		closeConn = closeFn
+		return p
+	})
+	p := pool.Acquire(context.Background()).(*pipe)
+	defer closeConn()
+	defer pool.Close()
+	if p.lftmTimer.Stop() {
+		t.Fatal("checked-out pipe still has a pending lifetime timer")
+	}
+	pool.Store(p)
+	if !p.lftmTimer.Reset(time.Hour) {
+		t.Fatal("stored pipe has no pending lifetime timer")
+	}
+	if next := pool.Acquire(context.Background()); next != p {
+		t.Fatal("pool did not reuse the pipe")
+	}
+	if p.lftmTimer.Stop() {
+		t.Fatal("reacquired pipe still has a pending lifetime timer")
+	}
+	pool.Store(p)
+	pool.Close()
+	if p.lftmTimer.Stop() {
+		t.Fatal("pool close left a pending lifetime timer")
+	}
+}
+
+func TestLifetimeTimerZeroLifetimeClose(t *testing.T) {
+	p, closeConn := setupLifetimeNoBg(t, 0)
+	defer closeConn()
+	if p.lftmTimer != nil {
+		t.Fatal("zero lifetime created a timer")
+	}
+	p.Close()
+	p.Close()
+	if p.Error() != ErrClosing {
+		t.Fatalf("unexpected close error: %v", p.Error())
+	}
+}
+
+func TestLifetimeTimerConcurrentResetClose(t *testing.T) {
+	for range 100 {
+		p, closeConn := setupLifetimeNoBg(t, time.Hour)
+		done := make(chan struct{})
+		go func() { p.ResetTimer(); close(done) }()
+		p.Close()
+		<-done
+		closeConn()
+		if p.lftmTimer.Stop() {
+			t.Fatal("concurrent ResetTimer rearmed a closed pipe")
+		}
+	}
+}
+
+func TestLifetimeTimerTinyBackgroundLifetime(t *testing.T) {
+	for range 50 {
+		p, closeConn := setupLifetimePipe(t, time.Nanosecond, false, false)
+		waitPipeClosed(t, p)
+		closeConn()
+		if p.Error() != errConnExpired {
+			t.Fatalf("unexpected expiry error: %v", p.Error())
+		}
+		if p.lftmTimer.Stop() {
+			t.Fatal("expired pipe has a pending timer")
+		}
+	}
+}
+
+func TestLifetimeTimerConstructorPeerEOF(t *testing.T) {
+	for range 100 {
+		p, closeConn := setupLifetimePipe(t, time.Hour, false, true)
+		waitPipeClosed(t, p)
+		closeConn()
+		if p.Error() == nil {
+			t.Fatal("peer EOF did not fail pipe")
+		}
+		if p.lftmTimer.Stop() {
+			t.Fatal("constructor left a timer on a failed pipe")
+		}
+	}
+}
+
+func TestLifetimeTimerPoolExpiry(t *testing.T) {
+	var closeConn func()
+	pool := newPool(1, deadFn(), 0, 0, func(context.Context) wire {
+		p, closeFn := setupLifetimeNoBg(t, 100*time.Millisecond)
+		closeConn = closeFn
+		return p
+	})
+	p := pool.Acquire(context.Background()).(*pipe)
+	defer closeConn()
+	defer pool.Close()
+	time.Sleep(150 * time.Millisecond)
+	if p.Error() != nil {
+		t.Fatalf("checked-out pipe expired: %v", p.Error())
+	}
+	pool.Store(p)
+	deadline := time.Now().Add(2 * time.Second)
+	for p.Error() == nil && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if p.Error() != errConnExpired {
+		t.Fatalf("stored pipe did not expire: %v", p.Error())
+	}
+}
+
+// Timer callbacks that fire before _newPipe returns reach the other timers'
+// fields. A due auth refresh whose AUTH fails starts _background, which reads
+// pingTimer and authTimer, and its _exit reads lftmTimer. A tiny lifetime
+// calls Close, which reads authTimer and pingTimer. Run with -race.
+func TestLifetimeTimerCrossTimerConstruction(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		lifetime time.Duration
+		refresh  time.Duration
+	}{
+		{name: "due auth refresh", lifetime: time.Hour, refresh: -time.Second},
+		{name: "tiny lifetime", lifetime: time.Nanosecond, refresh: time.Hour},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for range 500 {
+				client, server := net.Pipe()
+				mock := &redisMock{t: t, buf: bufio.NewReader(server), conn: server}
+				go func() {
+					mock.Expect("HELLO", "3", "AUTH", "default", "pa").Reply(slicemsg('%', []RedisMessage{
+						strmsg('+', "proto"), {typ: ':', intlen: 3},
+					}))
+					server.Close() // fail the refresh AUTH and everything after it
+				}()
+				var calls atomic.Int64
+				p, err := newPipe(context.Background(), func(context.Context) (net.Conn, error) {
+					return client, nil
+				}, &ClientOption{
+					ConnLifetime:     c.lifetime,
+					ConnWriteTimeout: time.Second,
+					Dialer:           net.Dialer{KeepAlive: time.Hour}, // start pingTimer, but never fire it
+					DisableCache:     true,
+					ClientSetInfo:    []string{},
+					AuthCredentialsFn: func(AuthCredentialsContext) (AuthCredentials, error) {
+						if calls.Add(1) == 1 {
+							return AuthCredentials{Password: "pa", RefreshAfter: time.Now().Add(c.refresh)}, nil
+						}
+						return AuthCredentials{Password: "pa2"}, nil
+					},
+				})
+				if err != nil {
+					client.Close()
+					t.Fatal(err)
+				}
+				deadline := time.Now().Add(5 * time.Second)
+				for p.Error() == nil && time.Now().Before(deadline) {
+					time.Sleep(time.Millisecond)
+				}
+				if p.Error() == nil {
+					t.Fatal("pipe did not fail")
+				}
+				p.Close()
+				client.Close()
+				if p.lftmTimer.Stop() {
+					t.Fatal("failed pipe still has a pending lifetime timer")
+				}
+			}
+		})
 	}
 }

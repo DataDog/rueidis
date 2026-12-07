@@ -1,6 +1,9 @@
 package cmds
 
-import "strings"
+import (
+	"encoding/binary"
+	"strings"
+)
 
 const (
 	optInTag     = uint16(1 << 15)
@@ -12,6 +15,12 @@ const (
 	unsubTag     = uint16(1<<9) | noRetTag
 	pipeTag      = uint16(1 << 8) // make blocking mode request can use auto pipelining
 	retryableTag = uint16(1 << 7) // make command retryable
+	// staticTTLTag marks a cacheable command whose reply the read
+	// goroutine commits directly to the client-side cache (no
+	// MULTI/EXEC unwrap). Set via Cacheable.ToStaticTTL().
+	staticTTLTag = uint16(1 << 6)
+	// make single blocking command attempt unblock and reuse the connection instead of closing it when canceled
+	unblockTag = uint16(1 << 5)
 	// InitSlot indicates that the command be sent to any redis node in cluster
 	InitSlot = uint16(1 << 14)
 	// NoSlot indicates that the command has no key slot specified
@@ -134,6 +143,19 @@ func (c Completed) ToRetryable() Completed {
 	return c
 }
 
+// UnblockOnCancel returns a new command that, if it is a blocking command (ex. BLPOP) aborted by its context,
+// makes the client send CLIENT UNBLOCK and reuse the connection if the server confirms it was unblocked, instead
+// of closing it. It requires Redis 6+ and permission to run CLIENT UNBLOCK, otherwise the connection is closed as before.
+// It only applies to Do, and under ClientOption.DisableAutoPipelining only together with ToPipe().
+// It has no effect on DoMulti or on a DedicatedClient.
+// Do not use it behind proxies that may route connections to different servers, as CLIENT UNBLOCK may reach
+// another server and unblock an unrelated client.
+// Ref: https://github.com/redis/rueidis/issues/897
+func (c Completed) UnblockOnCancel() Completed {
+	c.cf |= unblockTag
+	return c
+}
+
 // IsEmpty checks if it is an empty command.
 func (c *Completed) IsEmpty() bool {
 	return c.cs == nil || len(c.cs.s) == 0
@@ -142,6 +164,21 @@ func (c *Completed) IsEmpty() bool {
 // IsOptIn checks if it is client side caching opt-int command.
 func (c *Completed) IsOptIn() bool {
 	return c.cf&optInTag == optInTag
+}
+
+// IsStaticTTL reports whether the cacheable command was tagged with
+// Cacheable.ToStaticTTL. When set, the connection's read goroutine
+// commits the reply directly to the client-side cache and skips the
+// MULTI/PTTL/EXEC wrapper.
+func IsStaticTTL(c Completed) bool {
+	return c.cf&staticTTLTag == staticTTLTag
+}
+
+// ClearStaticTTL clears the staticTTLTag from the command. Used
+// at wrapped-wire (MULTI/EXEC) build sites so the read goroutine's
+// direct-commit gate cannot fire on the cmd's "QUEUED" reply.
+func ClearStaticTTL(c *Cacheable) {
+	c.cf &^= staticTTLTag
 }
 
 // IsBlock checks if it is blocking command which needs to be process by dedicated connection.
@@ -179,6 +216,19 @@ func (c *Completed) IsRetryable() bool {
 	return c.cf&retryableTag == retryableTag
 }
 
+// IsUnblockOnCancel checks if unblockTag is set
+func (c *Completed) IsUnblockOnCancel() bool {
+	return c.cf&unblockTag == unblockTag
+}
+
+// ClearUnblockOnCancel clears the unblockTag from the command. Used
+// by dedicated clients, which never send CLIENT UNBLOCK, so that a
+// canceled blocking command closes their connection instead of
+// leaving it blocked.
+func ClearUnblockOnCancel(c *Completed) {
+	c.cf &^= unblockTag
+}
+
 // Commands returns the commands as []string.
 // Note that the returned []string should not be modified
 // and should not be read after passing into the Client interface, because it will be recycled.
@@ -213,6 +263,34 @@ func (c Cacheable) Pin() Cacheable {
 	return c
 }
 
+// ToStaticTTL marks the cacheable command so DoCache / DoMultiCache
+// skip the MULTI/PTTL/EXEC wrapper and use the caller-provided ttl
+// as authoritative for the client-side cache entry's lifetime.
+// Intended for callers whose freshness is enforced by active CLIENT
+// TRACKING invalidations on the cluster — writes that explicitly
+// invalidate the affected cached keys, making the per-read PTTL
+// clamp redundant — or who are willing to accept the client-supplied
+// ttl as the sole staleness bound: the client-side cache entry
+// expires at populate_time + ttl regardless of the server-side key's
+// PTTL. CLIENT TRACKING invalidations and LRU eviction still purge
+// entries; nothing extends them.
+//
+// MGET / JSON.MGET commands fall back to the default client-side
+// cache wire shape, which closely follows the Redis-side key TTL
+// via the per-read PTTL clamp. DoCache dispatches them to a
+// dedicated multi-key path before this tag is consulted; DoMultiCache
+// rejects MGET outright.
+//
+// For DoMultiCache, the direct wire is taken only when every command
+// in the batch is tagged with ToStaticTTL. A batch containing any
+// untagged command falls back to the standard wire for all of them
+// (the all-or-nothing rule). For best results, prefer batches that
+// are either fully tagged or fully untagged.
+func (c Cacheable) ToStaticTTL() Cacheable {
+	c.cf |= staticTTLTag
+	return c
+}
+
 // Slot returns the command key slot
 func (c *Cacheable) Slot() uint16 {
 	return c.ks
@@ -227,13 +305,41 @@ func (c *Cacheable) Commands() []string {
 
 // IsMGet returns if the command is MGET
 func (c *Cacheable) IsMGet() bool {
-	return c.cf == mtGetTag
+	return c.cf&mtGetTag == mtGetTag
+}
+
+// cachePartLen returns the length of the cache part made of s and its length
+// prefix.
+func cachePartLen(s string) int {
+	n, l := len(s), 1
+	for n >= 0x80 {
+		n >>= 7
+		l++
+	}
+	return l + len(s)
+}
+
+// appendCachePart appends s to sb prefixed by its uvarint length, so that the
+// resulting string is unambiguous no matter what s contains.
+func appendCachePart(sb *strings.Builder, s string) {
+	if n := len(s); n < 0x80 {
+		sb.WriteByte(byte(n))
+	} else {
+		var buf [binary.MaxVarintLen64]byte
+		sb.Write(buf[:binary.PutUvarint(buf[:], uint64(n))])
+	}
+	sb.WriteString(s)
 }
 
 // MGetCacheCmd returns the cache command of the MGET singular command
 func MGetCacheCmd(c Cacheable) string {
 	if c.cs.s[0][0] == 'J' {
-		return "JSON.GET" + c.cs.s[len(c.cs.s)-1]
+		path := c.cs.s[len(c.cs.s)-1]
+		sb := strings.Builder{}
+		sb.Grow(cachePartLen("JSON.GET") + cachePartLen(path))
+		appendCachePart(&sb, "JSON.GET")
+		appendCachePart(&sb, path)
+		return sb.String()
 	}
 	return "GET"
 }
@@ -251,7 +357,7 @@ func CacheKey(c Cacheable) (key, command string) {
 
 	kp := 1
 
-	if c.cf == scrRoTag {
+	if c.cf&scrRoTag == scrRoTag {
 		if c.cs.s[2] != "1" {
 			panic(multiKeyCacheErr)
 		}
@@ -263,7 +369,7 @@ func CacheKey(c Cacheable) (key, command string) {
 		if i == kp {
 			continue
 		}
-		length += len(v)
+		length += cachePartLen(v)
 	}
 	sb := strings.Builder{}
 	sb.Grow(length)
@@ -271,7 +377,13 @@ func CacheKey(c Cacheable) (key, command string) {
 		if i == kp {
 			key = v
 		} else {
-			sb.WriteString(v)
+			// Length-prefix every part. Concatenating them as they are makes
+			// different commands produce the same cache key, for example
+			// HGET k ALL and HGETALL k are both "HGETALL", and
+			// GETRANGE k 1 23 and GETRANGE k 12 3 are both "GETRANGE123".
+			// Such commands would then share one cache entry and could be
+			// served each other's reply.
+			appendCachePart(&sb, v)
 		}
 	}
 	return key, sb.String()
