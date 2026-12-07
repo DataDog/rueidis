@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math/rand"
 	"net"
 	"strconv"
 	"sync"
@@ -27,7 +28,6 @@ type clusterClient struct {
 	wslots       [16384]conn
 	retryHandler retryHandler
 	opt          *ClientOption
-	rOpt         *ClientOption
 	conns        map[string]connrole
 	connFn       connFn
 	stopCh       chan struct{}
@@ -83,9 +83,12 @@ func newClusterClient(opt *ClientOption, connFn connFn, retryer retryHandler) (*
 	}
 
 	if opt.SendToReplicas != nil {
+		// With SendToReplicas, every conn issues READONLY on connect, not only those to current replicas. Roles change
+		// on failover while conns are reused across refreshes, so a demoted primary's conn must already accept reads
+		// routed to it as a replica. A primary ignores READONLY. Copy so the caller's option is not mutated.
 		rOpt := *opt
 		rOpt.ReplicaOnly = true
-		client.rOpt = &rOpt
+		client.opt = &rOpt
 	}
 
 	client.connFn = func(dst string, opt *ClientOption) conn {
@@ -153,23 +156,63 @@ func (c *clusterClient) refresh(ctx context.Context) (err error) {
 }
 
 func (c *clusterClient) lazyRefresh() {
-	c.sc.LazyDo(time.Second, c._refresh)
+	c.sc.DelayDo(c.clusterRefreshStartDelay(), c._refresh)
+}
+
+func (c *clusterClient) clusterRefreshStartDelay() time.Duration {
+	maxDelay := c.clusterRefreshMaxDelay()
+	return time.Duration(util.FastRand(int(maxDelay)))
+}
+
+func (c *clusterClient) clusterRefreshMaxDelay() time.Duration {
+	c.mu.RLock()
+	n := len(c.conns)
+	c.mu.RUnlock()
+	return clusterRefreshAutoMaxDelay(n)
+}
+
+func (c *clusterClient) clusterRefreshBatchDelay() time.Duration {
+	return clusterRefreshBatchDelayFromMaxDelay(c.clusterRefreshMaxDelay())
+}
+
+func clusterRefreshBatchDelayFromMaxDelay(maxDelay time.Duration) time.Duration {
+	switch {
+	case maxDelay <= time.Second:
+		return 0
+	case maxDelay >= 30*time.Second:
+		return 100 * time.Millisecond
+	default:
+		// Linearly scale 1s..30s max delay from 0ms to 100ms batch delay.
+		return (maxDelay - time.Second) * 100 * time.Millisecond / (29 * time.Second)
+	}
+}
+
+func clusterRefreshAutoMaxDelay(n int) time.Duration {
+	switch {
+	case n < 100:
+		return time.Second
+	case n >= 1000:
+		return 30 * time.Second
+	default:
+		// Linearly scale 100..1000 nodes from 1s to 30s.
+		return time.Second + time.Duration(n-100)*(29*time.Second)/900
+	}
 }
 
 type clusterslots struct {
-	addr  string
-	reply RedisResult
-	ver   int
+	addr      string
+	reply     RedisResult
+	useShards bool
 }
 
 func (s clusterslots) parse(tls bool) map[string]group {
-	if s.ver < 8 {
+	if !s.useShards {
 		return parseSlots(s.reply.val, s.addr)
 	}
 	return parseShards(s.reply.val, s.addr, tls)
 }
 
-func getClusterSlots(c conn, timeout time.Duration) clusterslots {
+func getClusterSlots(c conn, timeout time.Duration, preferShards bool) clusterslots {
 	var ctx context.Context
 	var cancel context.CancelFunc
 	if timeout > 0 {
@@ -179,53 +222,28 @@ func getClusterSlots(c conn, timeout time.Duration) clusterslots {
 		ctx = context.Background()
 	}
 	v := c.Version()
-	if v < 8 {
-		return clusterslots{reply: c.Do(ctx, cmds.SlotCmd), addr: c.Addr(), ver: v}
+	// CLUSTER SHARDS on >= 8 always; below that only when opted in, and never
+	// below 7 where the command does not exist. See ClusterOption.PreferClusterShards.
+	useShards := v >= 8 || (preferShards && v >= 7)
+	if !useShards {
+		return clusterslots{reply: c.Do(ctx, cmds.SlotCmd), addr: c.Addr()}
 	}
-	return clusterslots{reply: c.Do(ctx, cmds.ShardsCmd), addr: c.Addr(), ver: v}
+	return clusterslots{reply: c.Do(ctx, cmds.ShardsCmd), addr: c.Addr(), useShards: true}
 }
 
 func (c *clusterClient) _refresh() (err error) {
-	c.mu.RLock()
-	results := make(chan clusterslots, len(c.conns))
-	pending := make([]conn, 0, len(c.conns))
-	for _, cc := range c.conns {
-		pending = append(pending, cc.conn)
-	}
-	c.mu.RUnlock()
-
-	var result clusterslots
-	for i := 0; i < cap(results); i++ {
-		if i&3 == 0 { // batch CLUSTER SLOTS/CLUSTER SHARDS for every 4 connections
-			for j := i; j < i+4 && j < len(pending); j++ {
-				go func(c conn, timeout time.Duration) {
-					results <- getClusterSlots(c, timeout)
-				}(pending[j], c.opt.ConnWriteTimeout)
-			}
-		}
-		result = <-results
-		err = result.reply.Error()
-		if len(result.reply.val.values()) != 0 {
-			break
-		}
-	}
+	batchDelay := c.clusterRefreshBatchDelay()
+	result, err := c.refreshConns(c.clusterRefreshConns(), batchDelay)
 	if err != nil {
 		return err
 	}
-	pending = nil
 
 	groups := result.parse(c.opt.TLSConfig != nil)
 	conns := make(map[string]connrole, len(groups))
 	for master, g := range groups {
 		conns[master] = connrole{conn: c.connFn(master, c.opt)}
-		if c.rOpt != nil {
-			for _, nodeInfo := range g.nodes[1:] {
-				conns[nodeInfo.Addr] = connrole{conn: c.connFn(nodeInfo.Addr, c.rOpt)}
-			}
-		} else {
-			for _, nodeInfo := range g.nodes[1:] {
-				conns[nodeInfo.Addr] = connrole{conn: c.connFn(nodeInfo.Addr, c.opt)}
-			}
+		for _, nodeInfo := range g.nodes[1:] {
+			conns[nodeInfo.Addr] = connrole{conn: c.connFn(nodeInfo.Addr, c.opt)}
 		}
 	}
 	// make sure InitAddress always be present
@@ -238,15 +256,11 @@ func (c *clusterClient) _refresh() (err error) {
 		}
 	}
 
-	var removes []conn
-
 	c.mu.RLock()
 	for addr, cc := range c.conns {
 		if fresh, ok := conns[addr]; ok {
 			fresh.conn = cc.conn
 			conns[addr] = fresh
-		} else {
-			removes = append(removes, cc.conn)
 		}
 	}
 	c.mu.RUnlock()
@@ -260,14 +274,14 @@ func (c *clusterClient) _refresh() (err error) {
 		}
 
 		switch {
-		case c.opt.ReplicaOnly && len(g.nodes) > 1:
+		case c.opt.ReplicaOnly && c.opt.SendToReplicas == nil && len(g.nodes) > 1:
 			nodesCount := len(g.nodes)
 			for _, slot := range g.slots {
 				for i := slot[0]; i <= slot[1] && i >= 0 && i < 16384; i++ {
 					wslots[i] = g.nodes[1+util.FastRand(nodesCount-1)].conn
 				}
 			}
-		case c.rOpt != nil:
+		case c.opt.SendToReplicas != nil:
 			if len(rslots) == 0 { // lazy init
 				rslots = make([][]NodeInfo, 16384)
 			}
@@ -321,7 +335,58 @@ func (c *clusterClient) _refresh() (err error) {
 		}
 	}
 
+	var removes []conn
+	var replaced map[conn]conn
+
 	c.mu.Lock()
+	// redirectOrNew may have changed c.conns while the lock was released above.
+	// Reconcile here, otherwise the conns it added are dropped without being closed.
+	for addr, cc := range c.conns {
+		fresh, ok := conns[addr]
+		if !ok {
+			removes = append(removes, cc.conn)
+			continue
+		}
+		if fresh.conn != cc.conn {
+			// Keep the conn redirectOrNew installed here, and close fresh.conn since
+			// the AZ() calls above may have already connected it.
+			if replaced == nil {
+				replaced = make(map[conn]conn, 1)
+			}
+			replaced[fresh.conn] = cc.conn
+			removes = append(removes, fresh.conn)
+			fresh.conn = cc.conn
+			conns[addr] = fresh
+		}
+	}
+	if replaced != nil {
+		for _, g := range groups {
+			hit := false
+			for i := range g.nodes {
+				if _, ok := replaced[g.nodes[i].conn]; ok {
+					hit = true
+					break
+				}
+			}
+			if !hit {
+				continue
+			}
+			for _, slot := range g.slots {
+				for i := slot[0]; i <= slot[1] && i >= 0 && i < 16384; i++ {
+					if cc, ok := replaced[wslots[i]]; ok {
+						wslots[i] = cc
+					}
+					if rslots != nil {
+						for j := range rslots[i] {
+							if cc, ok := replaced[rslots[i][j].conn]; ok {
+								rslots[i][j].conn = cc
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 	c.wslots = wslots
 	c.rslots = rslots
 	c.conns = conns
@@ -337,6 +402,51 @@ func (c *clusterClient) _refresh() (err error) {
 	}
 
 	return nil
+}
+
+func (c *clusterClient) clusterRefreshConns() []conn {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if !c.opt.ClusterOption.PreferInitAddressRefresh {
+		pending := make([]conn, 0, len(c.conns))
+		for _, cc := range c.conns {
+			pending = append(pending, cc.conn)
+		}
+		rand.Shuffle(len(pending), func(i, j int) { pending[i], pending[j] = pending[j], pending[i] })
+		return pending
+	}
+
+	pending := make([]conn, 0, len(c.opt.InitAddress))
+	for _, addr := range c.opt.InitAddress {
+		if cc, ok := c.conns[addr]; ok {
+			pending = append(pending, cc.conn)
+		}
+	}
+	rand.Shuffle(len(pending), func(i, j int) { pending[i], pending[j] = pending[j], pending[i] })
+	return pending
+}
+
+func (c *clusterClient) refreshConns(pending []conn, batchDelay time.Duration) (result clusterslots, err error) {
+	results := make(chan clusterslots, len(pending))
+	preferShards := c.opt.ClusterOption.PreferClusterShards
+	for i := 0; i < len(pending); i++ {
+		if i&3 == 0 { // batch CLUSTER SLOTS/CLUSTER SHARDS for every 4 connections
+			if i > 0 && batchDelay > 0 {
+				time.Sleep(batchDelay)
+			}
+			for j := i; j < i+4 && j < len(pending); j++ {
+				go func(c conn, timeout time.Duration, preferShards bool) {
+					results <- getClusterSlots(c, timeout, preferShards)
+				}(pending[j], c.opt.ConnWriteTimeout, preferShards)
+			}
+		}
+		result = <-results
+		err = result.reply.Error()
+		if len(result.reply.val.values()) != 0 {
+			break
+		}
+	}
+	return result, err
 }
 
 func (c *clusterClient) single() (conn conn) {
@@ -375,21 +485,33 @@ func parseEndpoint(fallback, endpoint string, port int64) string {
 func parseSlots(slots RedisMessage, defaultAddr string) map[string]group {
 	groups := make(map[string]group, len(slots.values()))
 	for _, v := range slots.values() {
-		master := parseEndpoint(defaultAddr, v.values()[2].values()[0].string(), v.values()[2].values()[1].intlen)
+		values := v.values()
+		if len(values) < 3 {
+			continue
+		}
+		masterValues := values[2].values()
+		if len(masterValues) < 2 {
+			continue
+		}
+		master := parseEndpoint(defaultAddr, masterValues[0].string(), masterValues[1].intlen)
 		if master == "" {
 			continue
 		}
 		g, ok := groups[master]
 		if !ok {
 			g.slots = make([][2]int64, 0)
-			g.nodes = make(nodes, 0, len(v.values())-2)
-			for i := 2; i < len(v.values()); i++ {
-				if dst := parseEndpoint(defaultAddr, v.values()[i].values()[0].string(), v.values()[i].values()[1].intlen); dst != "" {
+			g.nodes = make(nodes, 0, len(values)-2)
+			for i := 2; i < len(values); i++ {
+				nodeValues := values[i].values()
+				if len(nodeValues) < 2 {
+					continue
+				}
+				if dst := parseEndpoint(defaultAddr, nodeValues[0].string(), nodeValues[1].intlen); dst != "" {
 					g.nodes = append(g.nodes, NodeInfo{Addr: dst})
 				}
 			}
 		}
-		g.slots = append(g.slots, [2]int64{v.values()[0].intlen, v.values()[1].intlen})
+		g.slots = append(g.slots, [2]int64{values[0].intlen, values[1].intlen})
 		groups[master] = g
 	}
 	return groups
@@ -540,7 +662,7 @@ func (c *clusterClient) do(ctx context.Context, cmd Completed) (resp RedisResult
 retry:
 	cc, err := c.pick(ctx, cmd.Slot(), c.toReplica(cmd))
 	if err != nil {
-		return newErrResult(err)
+		return NewErrorResult(err)
 	}
 	resp = cc.Do(ctx, cmd)
 	if resp.NonRedisError() == errConnExpired {
@@ -582,6 +704,9 @@ process:
 				goto retry
 			}
 		}
+	}
+	if c.isClosingRedirect(resp) {
+		return NewErrorResult(ErrClosing)
 	}
 	return resp
 }
@@ -678,7 +803,7 @@ func (c *clusterClient) _pickMulti(multi []Completed) (retries *connretry, init 
 
 	if last == cmds.InitSlot {
 		// if all commands have no slots, such as INFO, we pick a non-nil slot.
-		for i, cc := range c.wslots {
+		for i, cc := range &c.wslots {
 			if cc != nil {
 				last = uint16(i)
 				count.m[cc] = inits
@@ -745,6 +870,9 @@ func (c *clusterClient) doresultfn(
 		cm := commands[i]
 		results.s[ii] = resp
 		addr, mode := c.shouldRefreshRetry(resp.Error(), ctx)
+		if c.isClosingRedirect(resp) {
+			results.s[ii] = NewErrorResult(ErrClosing)
+		}
 		if mode != RedirectNone {
 			nc := cc
 			retryDelay := time.Duration(-1)
@@ -810,6 +938,108 @@ func (c *clusterClient) doresultfn(
 		}
 	}
 	return clean
+}
+
+// rebucketRetries re-picks the non-ASK portion of retries.m against the
+// current slot map. Called after WaitForRetry so lazyRefresh has had time to
+// converge on a live replica or the primary. ASK sub-buckets (cAskings /
+// aIndexes) stay pinned to the conn that redirectOrNew already selected.
+// A MULTI..EXEC transaction span is moved as a unit to _pick(slot, false)
+// (the primary) so a transaction never splits across two conns.
+func (c *clusterClient) rebucketRetries(retries *connretry) {
+	type moved struct {
+		nc     conn
+		cIndex int
+		cmd    Completed
+	}
+	var moves []moved
+	// prev is the last conn we re-picked. Keyless commands (InitSlot) have no
+	// slot to route by, so instead of letting _pick return an arbitrary conn
+	// per command we consolidate them onto prev, keeping the retry round on
+	// fewer conns.
+	var prev conn
+	for oldConn, nr := range retries.m {
+		if len(nr.commands) == 0 {
+			continue
+		}
+		n := len(nr.commands)
+		keepIdx := nr.cIndexes[:0]
+		keepCmd := nr.commands[:0]
+		for i := 0; i < n; {
+			if !isMulti(nr.commands[i]) {
+				cmd := nr.commands[i]
+				var nc conn
+				if cmd.Slot() == cmds.InitSlot {
+					nc = prev
+				}
+				if nc == nil {
+					nc = c._pick(cmd.Slot(), c.toReplica(cmd))
+				}
+				if nc == nil || nc == oldConn {
+					keepIdx = append(keepIdx, nr.cIndexes[i])
+					keepCmd = append(keepCmd, cmd)
+				} else {
+					moves = append(moves, moved{nc: nc, cIndex: nr.cIndexes[i], cmd: cmd})
+				}
+				if nc != nil {
+					prev = nc
+				}
+				i++
+				continue
+			}
+			// Find the matching EXEC. If the bucket only holds a partial
+			// span (which can happen if the original MULTI reply was not
+			// OK), no EXEC is found and the span runs to the end of the
+			// bucket instead; either way, keep the span intact.
+			j := i + 1
+			for j < n && !isExec(nr.commands[j]) {
+				j++
+			}
+			if j == n {
+				j = n - 1
+			}
+			// Pick a slot for the whole span. MULTI/EXEC carry InitSlot, so
+			// prefer the slot of a real key inside the span.
+			spanSlot := nr.commands[i].Slot()
+			for k := i; k <= j; k++ {
+				if s := nr.commands[k].Slot(); s != cmds.InitSlot {
+					spanSlot = s
+					break
+				}
+			}
+			nc := c._pick(spanSlot, false)
+			if nc == nil {
+				nc = oldConn
+			}
+			if nc == oldConn {
+				for k := i; k <= j; k++ {
+					keepIdx = append(keepIdx, nr.cIndexes[k])
+					keepCmd = append(keepCmd, nr.commands[k])
+				}
+			} else {
+				for k := i; k <= j; k++ {
+					moves = append(moves, moved{nc: nc, cIndex: nr.cIndexes[k], cmd: nr.commands[k]})
+				}
+			}
+			prev = nc // always a primary (or live oldConn), safe to reuse
+			i = j + 1
+		}
+		nr.cIndexes = keepIdx
+		nr.commands = keepCmd
+		if len(nr.cIndexes) == 0 && len(nr.cAskings) == 0 {
+			retryp.Put(nr)
+			delete(retries.m, oldConn)
+		}
+	}
+	for _, mv := range moves {
+		nr := retries.m[mv.nc]
+		if nr == nil {
+			nr = retryp.Get(0, 1)
+			retries.m[mv.nc] = nr
+		}
+		nr.cIndexes = append(nr.cIndexes, mv.cIndex)
+		nr.commands = append(nr.commands, mv.cmd)
+	}
 }
 
 func (c *clusterClient) doretry(
@@ -910,6 +1140,7 @@ retry:
 		}
 		if retries.RetryDelay >= 0 {
 			c.retryHandler.WaitForRetry(ctx, retries.RetryDelay)
+			c.rebucketRetries(retries)
 			attempts++
 			goto retry
 		}
@@ -926,7 +1157,7 @@ retry:
 func fillErrs(n int, err error) (results []RedisResult) {
 	results = resultsp.Get(n, n).s
 	for i := range results {
-		results[i] = newErrResult(err)
+		results[i] = NewErrorResult(err)
 	}
 	return results
 }
@@ -938,7 +1169,7 @@ func (c *clusterClient) doCache(ctx context.Context, cmd Cacheable, ttl time.Dur
 retry:
 	cc, err := c.pick(ctx, cmd.Slot(), c.toReplica(Completed(cmd)))
 	if err != nil {
-		return newErrResult(err)
+		return NewErrorResult(err)
 	}
 	resp = cc.DoCache(ctx, cmd, ttl)
 	if resp.NonRedisError() == errConnExpired {
@@ -975,6 +1206,9 @@ process:
 				goto retry
 			}
 		}
+	}
+	if c.isClosingRedirect(resp) {
+		return NewErrorResult(ErrClosing)
 	}
 	return resp
 }
@@ -1031,10 +1265,40 @@ func (c *clusterClient) askingMulti(cc conn, ctx context.Context, multi []Comple
 }
 
 func (c *clusterClient) askingMultiCache(cc conn, ctx context.Context, multi []CacheableTTL) *redisresults {
-	commands := make([]Completed, 0, len(multi)*6)
-	for _, cmd := range multi {
-		ck, _ := cmds.CacheKey(cmd.Cmd)
-		commands = append(commands, cc.OptInCmd(), cmds.AskingCmd, cmds.MultiCmd, cmds.NewCompleted([]string{"PTTL", ck}), Completed(cmd.Cmd), cmds.ExecCmd)
+	// Runs on the ASK-target (cc); origin's Flight slot was cancelled
+	// on -ASK. ASK-target's read loop populates its own cache as a
+	// pre-warm. All-or-nothing: stride-3 only when every cmd is tagged.
+	skipMultiExec := true
+	for _, ct := range multi {
+		if !cmds.IsStaticTTL(Completed(ct.Cmd)) {
+			skipMultiExec = false
+			break
+		}
+	}
+	var (
+		commands []Completed
+		stride   int
+		offset   int
+	)
+	if skipMultiExec {
+		// [OPT_IN, ASKING, cmd]
+		stride = 3
+		offset = 2
+		commands = make([]Completed, 0, len(multi)*stride)
+		for _, cmd := range multi {
+			commands = append(commands, cc.OptInCmd(), cmds.AskingCmd, Completed(cmd.Cmd))
+		}
+	} else {
+		// [OPT_IN, ASKING, MULTI, PTTL, cmd, EXEC]; tag stripped so the
+		// static-TTL gate cannot fire on "QUEUED" inside MULTI/EXEC.
+		stride = 6
+		offset = 5
+		commands = make([]Completed, 0, len(multi)*stride)
+		for _, cmd := range multi {
+			ck, _ := cmds.CacheKey(cmd.Cmd)
+			cmds.ClearStaticTTL(&cmd.Cmd)
+			commands = append(commands, cc.OptInCmd(), cmds.AskingCmd, cmds.MultiCmd, cmds.NewCompleted([]string{"PTTL", ck}), Completed(cmd.Cmd), cmds.ExecCmd)
+		}
 	}
 	results := resultsp.Get(0, len(multi))
 	resps := cc.DoMulti(ctx, commands...)
@@ -1042,9 +1306,9 @@ func (c *clusterClient) askingMultiCache(cc conn, ctx context.Context, multi []C
 		var ml []Completed
 	recover:
 		ml = ml[:0]
-		for i := 5; i < len(resps.s); i += 6 { // check exec command error only
+		for i := offset; i < len(resps.s); i += stride {
 			if resps.s[i].NonRedisError() == errConnExpired {
-				ml = commands[i-5:]
+				ml = commands[i-offset:]
 				break
 			}
 		}
@@ -1054,14 +1318,21 @@ func (c *clusterClient) askingMultiCache(cc conn, ctx context.Context, multi []C
 			goto recover
 		}
 	}
-	for i := 5; i < len(resps.s); i += 6 {
-		if arr, err := resps.s[i].ToArray(); err != nil {
-			if preErr := resps.s[i-1].Error(); preErr != nil { // if {Cmd} get a RedisError
-				err = preErr
+	if skipMultiExec {
+		// Cmd reply is the user-visible result directly (no EXEC unwrap).
+		for i := offset; i < len(resps.s); i += stride {
+			results.s = append(results.s, resps.s[i])
+		}
+	} else {
+		for i := offset; i < len(resps.s); i += stride {
+			if arr, err := resps.s[i].ToArray(); err != nil {
+				if preErr := resps.s[i-1].Error(); preErr != nil { // if {Cmd} get a RedisError
+					err = preErr
+				}
+				results.s = append(results.s, NewErrorResult(err))
+			} else {
+				results.s = append(results.s, NewResult(arr[len(arr)-1], nil))
 			}
-			results.s = append(results.s, newErrResult(err))
-		} else {
-			results.s = append(results.s, newResult(arr[len(arr)-1], nil))
 		}
 	}
 	resultsp.Put(resps)
@@ -1168,6 +1439,9 @@ func (c *clusterClient) resultcachefn(
 		cm := commands[i]
 		results.s[ii] = resp
 		addr, mode := c.shouldRefreshRetry(resp.Error(), ctx)
+		if c.isClosingRedirect(resp) {
+			results.s[ii] = NewErrorResult(ErrClosing)
+		}
 		if mode != RedirectNone {
 			nc := cc
 			retryDelay := time.Duration(-1)
@@ -1202,6 +1476,49 @@ func (c *clusterClient) resultcachefn(
 		}
 	}
 	return clean
+}
+
+// rebucketRetriesCache mirrors rebucketRetries for the DoMultiCache path.
+// Cacheable commands never contain MULTI/EXEC so the transaction pinning
+// is omitted, but the ASK-preservation and empty-bucket cleanup match.
+func (c *clusterClient) rebucketRetriesCache(retries *connretrycache) {
+	type moved struct {
+		nc     conn
+		cIndex int
+		cmd    CacheableTTL
+	}
+	var moves []moved
+	for oldConn, nr := range retries.m {
+		if len(nr.commands) == 0 {
+			continue
+		}
+		keepIdx := nr.cIndexes[:0]
+		keepCmd := nr.commands[:0]
+		for j, cm := range nr.commands {
+			nc := c._pick(cm.Cmd.Slot(), c.toReplica(Completed(cm.Cmd)))
+			if nc == nil || nc == oldConn {
+				keepIdx = append(keepIdx, nr.cIndexes[j])
+				keepCmd = append(keepCmd, cm)
+				continue
+			}
+			moves = append(moves, moved{nc: nc, cIndex: nr.cIndexes[j], cmd: cm})
+		}
+		nr.cIndexes = keepIdx
+		nr.commands = keepCmd
+		if len(nr.cIndexes) == 0 && len(nr.cAskings) == 0 {
+			retrycachep.Put(nr)
+			delete(retries.m, oldConn)
+		}
+	}
+	for _, mv := range moves {
+		nr := retries.m[mv.nc]
+		if nr == nil {
+			nr = retrycachep.Get(0, 1)
+			retries.m[mv.nc] = nr
+		}
+		nr.cIndexes = append(nr.cIndexes, mv.cIndex)
+		nr.commands = append(nr.commands, mv.cmd)
+	}
 }
 
 func (c *clusterClient) doretrycache(
@@ -1291,6 +1608,7 @@ retry:
 		}
 		if retries.RetryDelay >= 0 {
 			c.retryHandler.WaitForRetry(ctx, retries.RetryDelay)
+			c.rebucketRetriesCache(retries)
 			attempts++
 			goto retry
 		}
@@ -1332,7 +1650,7 @@ ret:
 func (c *clusterClient) DoStream(ctx context.Context, cmd Completed) RedisResultStream {
 	cc, err := c.pick(ctx, cmd.Slot(), c.toReplica(cmd))
 	if err != nil {
-		return RedisResultStream{e: err}
+		return NewErrorResultStream(err)
 	}
 	ret := cc.DoStream(ctx, cmd)
 	cmds.PutCompleted(cmd)
@@ -1341,7 +1659,7 @@ func (c *clusterClient) DoStream(ctx context.Context, cmd Completed) RedisResult
 
 func (c *clusterClient) DoMultiStream(ctx context.Context, multi ...Completed) MultiRedisResultStream {
 	if len(multi) == 0 {
-		return RedisResultStream{e: io.EOF}
+		return NewErrorResultStream(io.EOF)
 	}
 	slot := multi[0].Slot()
 	repl := c.toReplica(multi[0])
@@ -1357,7 +1675,7 @@ func (c *clusterClient) DoMultiStream(ctx context.Context, multi ...Completed) M
 	}
 	cc, err := c.pick(ctx, slot, repl)
 	if err != nil {
-		return RedisResultStream{e: err}
+		return NewErrorResultStream(err)
 	}
 	ret := cc.DoMultiStream(ctx, multi...)
 	for _, cmd := range multi {
@@ -1425,6 +1743,18 @@ func (c *clusterClient) shouldRefreshRetry(err error, ctx context.Context) (addr
 		}
 	}
 	return
+}
+
+func (c *clusterClient) isClosingRedirect(resp RedisResult) bool {
+	if atomic.LoadUint32(&c.stop) == 0 {
+		return false
+	}
+	if err, ok := resp.Error().(*RedisError); ok {
+		_, moved := err.IsMoved()
+		_, ask := err.IsAsk()
+		return moved || ask
+	}
+	return false
 }
 
 type dedicatedClusterClient struct {
@@ -1496,10 +1826,11 @@ func (c *dedicatedClusterClient) B() Builder {
 }
 
 func (c *dedicatedClusterClient) Do(ctx context.Context, cmd Completed) (resp RedisResult) {
+	cmds.ClearUnblockOnCancel(&cmd)
 	attempts := 1
 retry:
 	if w, err := c.acquire(ctx, cmd.Slot()); err != nil {
-		resp = newErrResult(err)
+		resp = NewErrorResult(err)
 	} else {
 		resp = w.Do(ctx, cmd)
 		switch _, mode := c.client.shouldRefreshRetry(resp.Error(), ctx); mode {
@@ -1555,7 +1886,7 @@ retry:
 	} else {
 		resp = resultsp.Get(len(multi), len(multi)).s
 		for i := range resp {
-			resp[i] = newErrResult(err)
+			resp[i] = NewErrorResult(err)
 		}
 	}
 	for i, cmd := range multi {

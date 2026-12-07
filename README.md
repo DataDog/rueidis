@@ -14,10 +14,13 @@ A fast Golang Redis client that does auto pipelining and supports server-assiste
 - [Generic Object Mapping with client-side caching](./om)
 - [Cache-Aside pattern with client-side caching](./rueidisaside)
 - [Distributed Locks with client-side caching](./rueidislock)
+- [Distributed Rate Limiting (GCRA & Fixed Window)](./rueidislimiter)
 - [Helpers for writing tests with rueidis mock](./mock)
 - [OpenTelemetry integration](./rueidisotel)
 - [Hooks and other integrations](./rueidishook)
+- [Google Cloud Memorystore integration with native IAM authentication](./rueidisgcp)
 - [Go-redis like API adapter](./rueidiscompat) by [@418Coffee](https://github.com/418Coffee)
+- [Go-redis redis_rate parity adapter](./rueidiscompatrate)
 - Pub/Sub, Sharded Pub/Sub, Streams
 - Redis Cluster, Sentinel, RedisJSON, RedisBloom, RediSearch, RedisTimeseries, etc.
 - [Probabilistic Data Structures without Redis Stack](./rueidisprob)
@@ -194,6 +197,8 @@ If the OpenTelemetry is enabled by the `rueidisotel.NewClient(option)`, then the
 - rueidis_do_cache_miss
 - rueidis_do_cache_hits
 
+In that case, `rueidis_command_duration_seconds` samples from `DoCache`/`DoMultiCache` are tagged with a `db.cache.source` attribute (`local` or `remote`) so you can tell which operations were executed against valkey and which were served from the client-side memory.
+
 ### MGET/JSON.MGET Client-Side Caching Helpers
 
 `rueidis.MGetCache` and `rueidis.JsonMGetCache` are handy helpers fetching multiple keys across different slots through the client-side caching.
@@ -244,7 +249,6 @@ Please refer to the full example at [rueidisaside](https://github.com/redis/ruei
 
 ### Disable Client-Side Caching
 
-Some Redis providers don't support client-side caching, ex. Google Cloud Memorystore.
 You can disable client-side caching by setting `ClientOption.DisableCache` to `true`.
 This will also fall back `client.DoCache()` and `client.DoMultiCache()` to `client.Do()` and `client.DoMulti()`.
 
@@ -327,6 +331,27 @@ ctx := rueidis.WithOnSubscriptionHook(context.Background(), func(s rueidis.PubSu
 
 err := client.Receive(ctx, client.B().Subscribe().Channel("news").Build(), func(m rueidis.PubSubMessage) {
     // ...
+})
+```
+
+#### Cleanup on Receive return
+
+Note that `client.Receive()` doesn't unsubscribe channels automatically when it is about to return. Use `rueidis.WithOnReceiveReturnHook` if you need to execute cleanup commands (e.g., `UNSUBSCRIBE`) on the underlying connection.
+
+```go
+ctx, cancel := context.WithCancel(context.Background())
+
+ctx = rueidis.WithOnReceiveReturnHook(ctx, func(err error, client rueidis.CommandClient) error {
+  if errors.Is(err, context.Canceled) {
+    // Send UNSUBSCRIBE command to the connection
+    return client.Do(context.Background(), client.B().Unsubscribe().Channel("news").Build()).Error()
+  }
+  return err
+})
+
+err := client.Receive(ctx, client.B().Subscribe().Channel("news").Build(), func(m rueidis.PubSubMessage) {
+  // Handle message
+  cancel() // trigger context cancellation to return from Receive
 })
 ```
 
@@ -480,8 +505,20 @@ client, err := rueidis.NewClient(rueidis.ClientOption{
     SendToReplicas: func(cmd rueidis.Completed) bool {
         return cmd.IsReadOnly()
     },
+    ClusterOption: valkey.ClusterOption{
+        // Set this to periodically refresh the cluster topology.
+        // Without it, newly added or removed replicas won't be picked up,
+        // because the topology is only refreshed on MOVED/ASK errors or connection closures.
+        ShardsRefreshInterval: 10 * time.Second,
+    },
 })
+```
 
+Note that scaling the number of replicas on an existing shard (e.g. via ElastiCache modify-replication-group)
+neither moves slots nor closes existing connections, so without `ShardsRefreshInterval`
+the client never discovers the new replicas and continues reading the old shard.
+
+```golang
 // Connect to sentinels
 client, err := rueidis.NewClient(rueidis.ClientOption{
     InitAddress: []string{"127.0.0.1:26379", "127.0.0.1:26380", "127.0.0.1:26381"},
@@ -533,7 +570,7 @@ client, err := rueidis.NewClient(rueidis.ClientOption{
   InitAddress:         []string{"address.example.com:6379"},
   EnableReplicaAZInfo: true,
   SendToReplicas: func(cmd rueidis.Completed) bool {
-    return cmd.IsReadOnly()
+    return cmd.IsReadOnly() && !cmd.NoReply()
   },
   ReadNodeSelector: rueidis.AZAffinityNodeSelector("us-east-1a"),
 })
@@ -544,7 +581,7 @@ client, err := rueidis.NewClient(rueidis.ClientOption{
   InitAddress:         []string{"address.example.com:6379"},
   EnableReplicaAZInfo: true,
   SendToReplicas: func(cmd rueidis.Completed) bool {
-    return cmd.IsReadOnly()
+    return cmd.IsReadOnly() && !cmd.NoReply()
   },
   ReadNodeSelector: func(slot uint16, nodes []rueidis.NodeInfo) int {
     for i, node := range nodes {
@@ -557,8 +594,24 @@ client, err := rueidis.NewClient(rueidis.ClientOption{
 })
 ```
 
+On Google Cloud, the `WithZoneAwareReads` option of [rueidisgcp](./rueidisgcp) detects the zone of the caller and sets these options for you.
+
 For deployments that only provide the availability zone via the INFO command (e.g. AWS ElastiCache for Valkey 7.2+), set the `AZFromInfo`
  option as well as `EnableReplicaAZInfo`.
+
+### Google Cloud Memorystore Integration for rueidis
+
+The [rueidisgcp](./rueidisgcp) sub-module connects to [Google Cloud Memorystore for Valkey](https://cloud.google.com/memorystore/docs/valkey/product-overview) with native IAM authentication: OAuth2 access tokens from Application Default Credentials, GKE Workload Identity or a service account key, rotated on live connections. Its Google Cloud dependencies stay inside the sub-module, so `rueidis` itself gains none.
+
+`rueidisgcp.NewClient` takes the same `rueidis.ClientOption` as `rueidis.NewClient`:
+
+```golang
+client, err := rueidisgcp.NewClient(ctx, rueidis.ClientOption{
+    InitAddress: []string{"10.0.0.15:6379"}, // discovery endpoint
+}, rueidisgcp.WithDefaultIAM())
+```
+
+See the [rueidisgcp README](./rueidisgcp/README.md) for custom IAM options, the defaults it fills in and the required IAM role.
 
 ## Arbitrary Command
 
@@ -608,7 +661,7 @@ If an incorrect parser function is chosen, an errParse will be returned. Here's 
 // Attempt to parse the response. If a parsing error occurs, check if the error is a parse error and handle it.
 // Normally, you should fix the code by choosing the correct parser function.
 // For instance, use ToString() if the expected response is a string, or ToArray() if the expected response is an array as follows:
-if err := client.Do(ctx, client.B().Get().Key("k").Build()).ToArray(); IsParseErr(err) {
+if _, err := client.Do(ctx, client.B().Get().Key("k").Build()).ToArray(); rueidis.IsParseErr(err) {
     fmt.Println("Parsing error:", err)
 }
 ```

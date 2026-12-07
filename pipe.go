@@ -21,7 +21,7 @@ import (
 )
 
 const LibName = "rueidis"
-const LibVer = "1.0.73"
+const LibVer = "1.0.80"
 
 var (
 	noHello = regexp.MustCompile("unknown command .?(HELLO|hello).?")
@@ -81,8 +81,10 @@ type pipe struct {
 	psubs           *subs // pubsub pmessage subscriptions
 	r2p             *r2p
 	pingTimer       *time.Timer // timer for background ping
-	lftmTimer       *time.Timer // lifetime timer
+	authTimer       *time.Timer // timer for refreshing dynamic auth credentials, written once in _newPipe
+	lftmTimer       *time.Timer // lifetime timer, written once in _newPipe
 	info            map[string]RedisMessage
+	authRefreshAt   atomic.Pointer[time.Time]
 	timeout         time.Duration
 	pinggap         time.Duration
 	maxFlushDelay   time.Duration
@@ -95,6 +97,7 @@ type pipe struct {
 	r2ps            bool // identify this pipe is used for resp2 pubsub or not
 	noNoDelay       bool
 	optIn           bool
+	yieldFlush      bool
 }
 
 type pipeFn func(ctx context.Context, connFn func(ctx context.Context) (net.Conn, error), option *ClientOption) (p *pipe, err error)
@@ -121,6 +124,7 @@ func _newPipe(ctx context.Context, connFn func(context.Context) (net.Conn, error
 		pinggap:       option.Dialer.KeepAlive,
 		maxFlushDelay: option.MaxFlushDelay,
 		noNoDelay:     option.DisableTCPNoDelay,
+		yieldFlush:    option.YieldBeforeFlush,
 
 		r2ps:  r2ps,
 		optIn: isOptIn(option.ClientTrackingOptions),
@@ -149,11 +153,13 @@ func _newPipe(ctx context.Context, connFn func(context.Context) (net.Conn, error
 
 	username := option.Username
 	password := option.Password
+	var authCredentials AuthCredentials
+	var authCredentialsContext AuthCredentialsContext
 	if option.AuthCredentialsFn != nil {
-		authCredentialsContext := AuthCredentialsContext{
+		authCredentialsContext = AuthCredentialsContext{
 			Address: conn.RemoteAddr(),
 		}
-		authCredentials, err := option.AuthCredentialsFn(authCredentialsContext)
+		authCredentials, err = option.AuthCredentialsFn(authCredentialsContext)
 		if err != nil {
 			p.Close()
 			return nil, err
@@ -218,8 +224,11 @@ func _newPipe(ctx context.Context, connFn func(context.Context) (net.Conn, error
 		timeout = DefaultDialTimeout
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	if d, ok := ctx.Deadline(); !ok || time.Until(d) > timeout {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 
 	r2 := option.AlwaysRESP2
 	if !r2 && !r2ps {
@@ -365,6 +374,38 @@ func _newPipe(ctx context.Context, connFn func(context.Context) (net.Conn, error
 			}
 		}
 	}
+	// The timer callbacks reach the other timers' fields: refreshAuth can
+	// reach _exit and _background, which read lftmTimer and pingTimer, and
+	// expired calls Close, which reads authTimer and pingTimer. A due timer
+	// fires before AfterFunc even returns, so each callback first waits on mu,
+	// held until every timer is set and the background goroutines have started.
+	// Everything the callbacks spawn inherits that ordering, and all other
+	// readers see the fields through the pipe being published after _newPipe
+	// returns: they are written exactly once, here. Holding mu for the whole
+	// refresh also keeps overlapping fires from running refreshAuth concurrently.
+	var mu sync.Mutex
+	mu.Lock()
+	defer mu.Unlock()
+	if option.AuthCredentialsFn != nil && !authCredentials.RefreshAfter.IsZero() {
+		authFn := option.AuthCredentialsFn
+		p.authRefreshAt.Store(&authCredentials.RefreshAfter)
+		p.authTimer = time.AfterFunc(time.Until(authCredentials.RefreshAfter), func() {
+			mu.Lock()
+			p.refreshAuth(authFn, authCredentialsContext)
+			mu.Unlock()
+		})
+	}
+	if option.ConnLifetime > 0 {
+		p.lftm = option.ConnLifetime
+		p.lftmTimer = time.AfterFunc(option.ConnLifetime, func() {
+			// Only wait for _newPipe to return. expired needs no exclusion,
+			// and holding mu through Close would delay auth refreshes.
+			mu.Lock()
+			//lint:ignore SA2001 the empty critical section waits for _newPipe to return
+			mu.Unlock()
+			p.expired()
+		})
+	}
 	if !nobg {
 		if p.timeout > 0 && p.pinggap > 0 {
 			p.backgroundPing()
@@ -373,27 +414,50 @@ func _newPipe(ctx context.Context, connFn func(context.Context) (net.Conn, error
 			p.background()
 		}
 	}
-	if option.ConnLifetime > 0 {
-		p.lftm = option.ConnLifetime
-		p.lftmTimer = time.AfterFunc(option.ConnLifetime, p.expired)
-	}
 	return p, nil
 }
 
 func (p *pipe) background() {
+	p.startBackground(false)
+}
+
+// backgroundSkipReadWrite starts the background worker for cleanup only, without
+// _backgroundWrite and _backgroundRead. It is for callers that have already marked the pipe
+// as failed and closed the connection, see failSync.
+//
+// The connection can still be readable at that point. If another goroutine, such as the ping
+// timer, is already inside tls.Conn.Close writing close_notify, the caller's own Close returns
+// immediately while the socket is still open. A late reply to the command that has been given
+// up on could then be read by _backgroundRead and be mistaken for a protocol violation.
+func (p *pipe) backgroundSkipReadWrite() {
+	p.startBackground(true)
+}
+
+// failSync is called by the sync paths (syncDo, syncDoMulti, DoStream and DoMultiStream) when
+// they fail to write or read. It marks the pipe as failed, closes the connection and starts the
+// background worker to clean up goroutines. The sync paths must not use p.background() for
+// this, see backgroundSkipReadWrite. The escape timer in Close also calls it, for a Close
+// left waiting on a queue that no background worker drains.
+func (p *pipe) failSync(err error) {
+	p.error.CompareAndSwap(nil, &errs{error: err})
+	p.conn.Close()
+	p.backgroundSkipReadWrite()
+}
+
+func (p *pipe) startBackground(skipReadWrite bool) {
 	if p.queue != nil {
 		atomic.CompareAndSwapInt32(&p.state, 0, 1)
 		if atomic.CompareAndSwapInt32(&p.bgState, 0, 1) {
-			go p._background()
+			go p._background(skipReadWrite)
 		}
 	}
 }
 
 func (p *pipe) _exit(err error) {
 	p.error.CompareAndSwap(nil, &errs{error: err})
+	p.stopLifetimeTimer()
 	atomic.CompareAndSwapInt32(&p.state, 1, 2) // stop accepting new requests
 	_ = p.conn.Close()                         // force both read & write goroutine to exit
-	p.StopTimer()
 	p.clhks.Load().(func(error))(err)
 }
 
@@ -406,16 +470,21 @@ func disableNoDelay(conn net.Conn) {
 	}
 }
 
-func (p *pipe) _background() {
-	p.conn.SetDeadline(time.Time{})
-	if p.noNoDelay {
-		disableNoDelay(p.conn)
-	}
-	go func() {
-		p._exit(p._backgroundWrite())
+func (p *pipe) _background(skipReadWrite bool) {
+	if skipReadWrite {
+		// the pipe has already failed and the connection is already closed, only run the
+		// exit hook and close p.close, which _backgroundWrite would have done otherwise.
+		p._exit(p.Error())
 		close(p.close)
-	}()
-	{
+	} else {
+		p.conn.SetDeadline(time.Time{})
+		if p.noNoDelay {
+			disableNoDelay(p.conn)
+		}
+		go func() {
+			p._exit(p._backgroundWrite())
+			close(p.close)
+		}()
 		p._exit(p._backgroundRead())
 		select {
 		case <-p.close:
@@ -430,6 +499,9 @@ func (p *pipe) _background() {
 	}
 	if p.pingTimer != nil {
 		p.pingTimer.Stop()
+	}
+	if p.authTimer != nil {
+		p.authTimer.Stop()
 	}
 	err := p.Error()
 	p.nsubs.Close()
@@ -457,7 +529,7 @@ func (p *pipe) _background() {
 		old.hooks.onInvalidations(nil)
 	}
 
-	resp := newErrResult(err)
+	resp := NewErrorResult(err)
 	for p.loadWaits() != 0 {
 		select {
 		case <-p.close: // p.queue.NextWriteCmd() can only be called after _backgroundWrite
@@ -487,6 +559,8 @@ func (p *pipe) _backgroundWrite() (err error) {
 
 		flushDelay = p.maxFlushDelay
 		flushStart = time.Time{}
+
+		yielded bool
 	)
 
 	for err == nil {
@@ -495,9 +569,16 @@ func (p *pipe) _backgroundWrite() (err error) {
 				flushStart = time.Now()
 			}
 			if p.w.Buffered() != 0 {
+				// Let concurrent callers enqueue more commands into this write syscall, at most once per flush.
+				if p.yieldFlush && !yielded && p.loadWaits() > 1 {
+					yielded = true
+					runtime.Gosched()
+					continue
+				}
 				if err = p.w.Flush(); err != nil {
 					break
 				}
+				yielded = false
 			}
 			ones[0], multi, ch = p.queue.WaitForWrite()
 			if flushDelay != 0 && p.loadWaits() > 1 { // do not delay for sequential usage
@@ -545,9 +626,9 @@ func (p *pipe) _backgroundRead() (err error) {
 	)
 
 	defer func() {
-		resp := newErrResult(err)
+		resp := NewErrorResult(err)
 		if e := p.Error(); e == errConnExpired {
-			resp = newErrResult(e)
+			resp = NewErrorResult(e)
 		}
 		if err != nil && ff < len(multi) {
 			for ; ff < len(resps); ff++ {
@@ -618,6 +699,23 @@ func (p *pipe) _backgroundRead() (err error) {
 			if multi == nil {
 				multi = ones
 			}
+		} else if ff > 0 && cmds.IsStaticTTL(multi[ff]) {
+			// ToStaticTTL path: msg is the cacheable reply directly (no
+			// EXEC unwrap). Must be checked before the standard CSC
+			// gate below — an array reply of length >= 2 on that gate's
+			// offset would otherwise match incidentally. The ff > 0
+			// guard skips the always-untagged OPT_IN reply at index 0.
+			// Typed wire errors cancel the client-side cache slot
+			// rather than caching them with cacheMark.
+			cacheable := Cacheable(multi[ff])
+			ck, cc := cmds.CacheKey(cacheable)
+			if err := msg.Error(); err != nil && err != Nil {
+				p.cache.Cancel(ck, cc, err)
+			} else {
+				cp := msg
+				cp.attrs = cacheMark
+				msg.setExpireAt(p.cache.Update(ck, cc, cp))
+			}
 		} else if ff >= 4 && len(msg.values()) >= 2 && multi[0].IsOptIn() { // if unfulfilled multi commands are lead by opt-in and get a success response
 			now := time.Now()
 			if cacheable := Cacheable(multi[ff-1]); cacheable.IsMGet() {
@@ -673,7 +771,7 @@ func (p *pipe) _backgroundRead() (err error) {
 			skipUnsubReply = false
 			continue
 		}
-		resp := newResult(msg, err)
+		resp := NewResult(msg, err)
 		if resps != nil {
 			resps[ff] = resp
 		}
@@ -702,6 +800,10 @@ func (p *pipe) backgroundPing() {
 			if err == nil && p.Error() == nil {
 				prev = p.loadRecvs()
 				p.pingTimer.Reset(p.pinggap)
+				// Close or _background can stop pingTimer between the error check and Reset.
+				if p.Error() != nil {
+					p.pingTimer.Stop()
+				}
 			}
 		}()
 		if recv != prev || atomic.LoadInt32(&p.blcksig) != 0 || (atomic.LoadInt32(&p.state) == 0 && p.loadWaits() != 0) {
@@ -723,6 +825,59 @@ func (p *pipe) backgroundPing() {
 			p._exit(err)
 		}
 	})
+}
+
+func (p *pipe) scheduleAuthRefresh(refreshAfter time.Time) {
+	p.authRefreshAt.Store(&refreshAfter)
+	if refreshAfter.IsZero() || p.Error() != nil || p.authTimer == nil {
+		return
+	}
+	p.authTimer.Reset(time.Until(refreshAfter))
+	// Close or _background can stop authTimer between the error check and Reset.
+	if p.Error() != nil {
+		p.authTimer.Stop()
+	}
+}
+
+func (p *pipe) refreshAuth(authFn func(AuthCredentialsContext) (AuthCredentials, error), authContext AuthCredentialsContext) {
+	if p.Error() != nil {
+		return
+	}
+	auth, err := authFn(authContext)
+	if err != nil {
+		p._exit(err)
+		return
+	}
+	if auth.Username != "" || auth.Password != "" {
+		args := make([]string, 0, 3)
+		args = append(args, "AUTH")
+		if auth.Password != "" && auth.Username == "" {
+			if !p.r2ps && p.r2p == nil {
+				args = append(args, "default")
+			}
+			args = append(args, auth.Password)
+		} else {
+			args = append(args, auth.Username, auth.Password)
+		}
+		ctx := context.Background()
+		var cancel context.CancelFunc
+		if p.timeout > 0 {
+			ctx, cancel = context.WithTimeout(ctx, p.timeout)
+			defer cancel()
+		}
+		cmd := cmds.NewCompleted(args)
+		// The reply is ignored. The AUTH can fail while the connection is
+		// still fine: behind a blocking command it hits ConnWriteTimeout, like
+		// the background PING, and is applied once the blocking command
+		// returns; a subscribed RESP2 connection rejects it; Valkey 8.1 to 9.x
+		// reject module auth on a subscribed RESP3 connection
+		// (valkey-io/valkey#4862). The connection then keeps its current
+		// credentials and the server drops it when they expire, which is also
+		// what happens when the new credentials are really wrong. A connection
+		// that stopped replying is closed by the background PING.
+		p.Do(ctx, cmd)
+	}
+	p.scheduleAuthRefresh(auth.RefreshAfter)
 }
 
 func (p *pipe) handlePush(values []RedisMessage) (reply bool, unsubscribe bool) {
@@ -839,7 +994,10 @@ func (p *pipe) handlePush(values []RedisMessage) (reply bool, unsubscribe bool) 
 
 type recvCtxKey int
 
-const hookKey recvCtxKey = 0
+const (
+	hookKey recvCtxKey = iota
+	receiveReturnHookKey
+)
 
 // WithOnSubscriptionHook attaches a subscription confirmation hook to the provided
 // context and returns a new context for the Receive method.
@@ -856,7 +1014,16 @@ func WithOnSubscriptionHook(ctx context.Context, hook func(PubSubSubscription)) 
 	return context.WithValue(ctx, hookKey, hook)
 }
 
-func (p *pipe) Receive(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) error {
+// WithOnReceiveReturnHook attaches a receive return hook to the provided
+// context and returns a new context for the Receive method.
+//
+// The hook is invoked when Receive is about to return.
+// The hook can be used to execute commands (e.g., UNSUBSCRIBE) on the connection.
+func WithOnReceiveReturnHook(ctx context.Context, hook func(err error, client CommandClient) error) context.Context {
+	return context.WithValue(ctx, receiveReturnHookKey, hook)
+}
+
+func (p *pipe) Receive(ctx context.Context, subscribe Completed, fn func(message PubSubMessage)) (err error) {
 	if p.nsubs == nil || p.psubs == nil || p.ssubs == nil {
 		return p.Error()
 	}
@@ -885,29 +1052,38 @@ func (p *pipe) Receive(ctx context.Context, subscribe Completed, fn func(message
 	if v := ctx.Value(hookKey); v != nil {
 		hook = v.(func(PubSubSubscription))
 	}
+	var returnHook func(error, CommandClient) error
+	if v := ctx.Value(receiveReturnHookKey); v != nil {
+		returnHook = v.(func(error, CommandClient) error)
+	}
 	if ch, cancel := sb.Subscribe(args, hook); ch != nil {
 		defer cancel()
-		if err := p.Do(ctx, subscribe).Error(); err != nil {
-			return err
-		}
-		if ctxCh := ctx.Done(); ctxCh == nil {
-			for msg := range ch {
-				fn(msg)
-			}
-		} else {
-		next:
-			select {
-			case msg, ok := <-ch:
-				if ok {
+		if err = p.Do(ctx, subscribe).Error(); err == nil {
+			if ctxCh := ctx.Done(); ctxCh == nil {
+				for msg := range ch {
 					fn(msg)
-					goto next
 				}
-			case <-ctx.Done():
-				return ctx.Err()
+			} else {
+			next:
+				select {
+				case msg, ok := <-ch:
+					if ok {
+						fn(msg)
+						goto next
+					}
+				case <-ctx.Done():
+					err = ctx.Err()
+				}
 			}
 		}
 	}
-	return p.Error()
+	if err == nil {
+		err = p.Error()
+	}
+	if returnHook != nil {
+		err = returnHook(err, &dedicatedSingleClient{wire: p, cmd: cmds.NewBuilder(cmds.NoSlot)})
+	}
+	return err
 }
 
 func (p *pipe) CleanSubscriptions() {
@@ -978,7 +1154,7 @@ func (p *pipe) AZ() string {
 
 func (p *pipe) Do(ctx context.Context, cmd Completed) (resp RedisResult) {
 	if err := ctx.Err(); err != nil {
-		return newErrResult(err)
+		return NewErrorResult(err)
 	}
 
 	cmds.CompletedCS(cmd).Verify()
@@ -1012,13 +1188,15 @@ func (p *pipe) Do(ctx context.Context, cmd Completed) (resp RedisResult) {
 			goto queue
 		}
 		dl, ok := ctx.Deadline()
-		if p.queue != nil && !ok && ctx.Done() != nil {
+		// a blocking cmd marked with UnblockOnCancel() also goes to the queue if it has a deadline, so that the deadline aborts
+		// the call without closing the conn, leaving the chance to CLIENT UNBLOCK it. See https://github.com/redis/rueidis/issues/897
+		if p.queue != nil && (!ok || (cmd.IsUnblockOnCancel() && cmd.IsBlock())) && ctx.Done() != nil {
 			p.background()
 			goto queue
 		}
 		resp = p.syncDo(dl, ok, cmd)
 	} else {
-		resp = newErrResult(p.Error())
+		resp = NewErrorResult(p.Error())
 	}
 
 	if left := p.decrWaitsAndIncrRecvs(); state == 0 && left != 0 {
@@ -1030,7 +1208,7 @@ queue:
 	ch, err := p.queue.PutOne(ctx, cmd)
 	if err != nil {
 		p.decrWaits()
-		return newErrResult(err)
+		return NewErrorResult(err)
 	}
 
 	if ctxCh := ctx.Done(); ctxCh == nil {
@@ -1045,22 +1223,24 @@ queue:
 	p.decrWaitsAndIncrRecvs()
 	return resp
 abort:
-	go func(ch chan RedisResult) {
+	go func(ch chan RedisResult, block bool) {
 		<-ch
+		if block { // the blocking cmd is finally replied (ex. by CLIENT UNBLOCK), so the pipe is not blocked anymore
+			atomic.AddInt32(&p.blcksig, -1)
+		}
 		p.decrWaitsAndIncrRecvs()
-	}(ch)
-	return newErrResult(ctx.Err())
+	}(ch, cmd.IsBlock())
+	return NewErrorResult(ctx.Err())
 }
 
 func (p *pipe) DoMulti(ctx context.Context, multi ...Completed) *redisresults {
 	resp := resultsp.Get(len(multi), len(multi))
 	if err := ctx.Err(); err != nil {
 		for i := 0; i < len(resp.s); i++ {
-			resp.s[i] = newErrResult(err)
+			resp.s[i] = NewErrorResult(err)
 		}
 		return resp
 	}
-
 	cmds.CompletedCS(multi[0]).Verify()
 
 	isOptIn := multi[0].IsOptIn() // len(multi) > 0 should have already been checked by the upper layer
@@ -1075,7 +1255,7 @@ func (p *pipe) DoMulti(ctx context.Context, multi ...Completed) *redisresults {
 	if p.version < 6 && noReply != 0 {
 		if noReply != len(multi) {
 			for i := 0; i < len(resp.s); i++ {
-				resp.s[i] = newErrResult(ErrRESP2PubSubMixed)
+				resp.s[i] = NewErrorResult(ErrRESP2PubSubMixed)
 			}
 			return resp
 		} else if p.r2p != nil {
@@ -1088,7 +1268,7 @@ func (p *pipe) DoMulti(ctx context.Context, multi ...Completed) *redisresults {
 		if cmd.IsBlock() {
 			if noReply != 0 {
 				for i := 0; i < len(resp.s); i++ {
-					resp.s[i] = newErrResult(ErrBlockingPubSubMixed)
+					resp.s[i] = NewErrorResult(ErrBlockingPubSubMixed)
 				}
 				return resp
 			}
@@ -1127,7 +1307,7 @@ func (p *pipe) DoMulti(ctx context.Context, multi ...Completed) *redisresults {
 		}
 		p.syncDoMulti(dl, ok, resp.s, multi)
 	} else {
-		err := newErrResult(p.Error())
+		err := NewErrorResult(p.Error())
 		for i := 0; i < len(resp.s); i++ {
 			resp.s[i] = err
 		}
@@ -1141,7 +1321,7 @@ queue:
 	ch, err := p.queue.PutMulti(ctx, multi, resp.s)
 	if err != nil {
 		p.decrWaits()
-		errResult := newErrResult(err)
+		errResult := NewErrorResult(err)
 		for i := 0; i < len(resp.s); i++ {
 			resp.s[i] = errResult
 		}
@@ -1166,7 +1346,7 @@ abort:
 		p.decrWaitsAndIncrRecvs()
 	}(resp, ch)
 	resp = resultsp.Get(len(multi), len(multi))
-	errResult := newErrResult(ctx.Err())
+	errResult := NewErrorResult(ctx.Err())
 	for i := 0; i < len(resp.s); i++ {
 		resp.s[i] = errResult
 	}
@@ -1174,6 +1354,11 @@ abort:
 }
 
 type MultiRedisResultStream = RedisResultStream
+
+// NewErrorResultStream returns a RedisResultStream with the specified error. Useful for implementing hooks or mocking.
+func NewErrorResultStream(err error) RedisResultStream {
+	return RedisResultStream{e: err}
+}
 
 type RedisResultStream struct {
 	p *pool
@@ -1221,9 +1406,8 @@ func (p *pipe) DoStream(ctx context.Context, pool *pool, cmd Completed) RedisRes
 	cmds.CompletedCS(cmd).Verify()
 
 	if err := ctx.Err(); err != nil {
-		return RedisResultStream{e: err}
+		return NewErrorResultStream(err)
 	}
-
 	state := atomic.LoadInt32(&p.state)
 
 	if state == 1 {
@@ -1252,9 +1436,7 @@ func (p *pipe) DoStream(ctx context.Context, pool *pool, cmd Completed) RedisRes
 		}
 		_ = writeCmd(p.w, cmd.Commands())
 		if err := p.w.Flush(); err != nil {
-			p.error.CompareAndSwap(nil, &errs{error: err})
-			p.conn.Close()
-			p.background() // start the background worker to clean up goroutines
+			p.failSync(err)
 		} else {
 			return RedisResultStream{p: pool, w: p, n: 1}
 		}
@@ -1262,7 +1444,7 @@ func (p *pipe) DoStream(ctx context.Context, pool *pool, cmd Completed) RedisRes
 	atomic.AddInt32(&p.blcksig, -1)
 	p.decrWaits()
 	pool.Store(p)
-	return RedisResultStream{e: p.Error()}
+	return NewErrorResultStream(p.Error())
 }
 
 func (p *pipe) DoMultiStream(ctx context.Context, pool *pool, multi ...Completed) MultiRedisResultStream {
@@ -1271,9 +1453,8 @@ func (p *pipe) DoMultiStream(ctx context.Context, pool *pool, multi ...Completed
 	}
 
 	if err := ctx.Err(); err != nil {
-		return RedisResultStream{e: err}
+		return NewErrorResultStream(err)
 	}
-
 	state := atomic.LoadInt32(&p.state)
 
 	if state == 1 {
@@ -1317,9 +1498,7 @@ func (p *pipe) DoMultiStream(ctx context.Context, pool *pool, multi ...Completed
 			_ = writeCmd(p.w, cmd.Commands())
 		}
 		if err := p.w.Flush(); err != nil {
-			p.error.CompareAndSwap(nil, &errs{error: err})
-			p.conn.Close()
-			p.background() // start the background worker to clean up goroutines
+			p.failSync(err)
 		} else {
 			return RedisResultStream{p: pool, w: p, n: len(multi)}
 		}
@@ -1327,7 +1506,7 @@ func (p *pipe) DoMultiStream(ctx context.Context, pool *pool, multi ...Completed
 	atomic.AddInt32(&p.blcksig, -1)
 	p.decrWaits()
 	pool.Store(p)
-	return RedisResultStream{e: p.Error()}
+	return NewErrorResultStream(p.Error())
 }
 
 func (p *pipe) syncDo(dl time.Time, dlOk bool, cmd Completed) (resp RedisResult) {
@@ -1355,11 +1534,9 @@ func (p *pipe) syncDo(dl time.Time, dlOk bool, cmd Completed) (resp RedisResult)
 		if dlOk && errors.Is(err, os.ErrDeadlineExceeded) {
 			err = context.DeadlineExceeded
 		}
-		p.error.CompareAndSwap(nil, &errs{error: err})
-		p.conn.Close()
-		p.background() // start the background worker to clean up goroutines
+		p.failSync(err)
 	}
-	return newResult(msg, err)
+	return NewResult(msg, err)
 }
 
 func (p *pipe) syncDoMulti(dl time.Time, dlOk bool, resp []RedisResult, multi []Completed) {
@@ -1402,18 +1579,16 @@ process:
 		if msg, err = syncRead(p.r); err != nil {
 			goto abort
 		}
-		resp[i] = newResult(msg, err)
+		resp[i] = NewResult(msg, err)
 	}
 	return
 abort:
 	if dlOk && errors.Is(err, os.ErrDeadlineExceeded) {
 		err = context.DeadlineExceeded
 	}
-	p.error.CompareAndSwap(nil, &errs{error: err})
-	p.conn.Close()
-	p.background() // start the background worker to clean up goroutines
+	p.failSync(err)
 	for i := range resp {
-		resp[i] = newErrResult(err)
+		resp[i] = NewErrorResult(err)
 	}
 }
 
@@ -1437,6 +1612,7 @@ func (p *pipe) optInCmd() cmds.Completed {
 
 func (p *pipe) DoCache(ctx context.Context, cmd Cacheable, ttl time.Duration) RedisResult {
 	if p.cache == nil {
+		cmds.ClearStaticTTL(&cmd)
 		return p.Do(ctx, Completed(cmd))
 	}
 
@@ -1448,9 +1624,21 @@ func (p *pipe) DoCache(ctx context.Context, cmd Cacheable, ttl time.Duration) Re
 	ck, cc := cmds.CacheKey(cmd)
 	now := time.Now()
 	if v, entry := p.cache.Flight(ck, cc, ttl, now); v.typ != 0 {
-		return newResult(v, nil)
+		return NewResult(v, nil)
 	} else if entry != nil {
-		return newResult(entry.Wait(ctx))
+		return NewResult(entry.Wait(ctx))
+	}
+	if cmds.IsStaticTTL(Completed(cmd)) {
+		// Wire: [OPT_IN, cmd]. The read goroutine resolves the Flight
+		// slot via the IsStaticTTL gate.
+		resp := p.DoMulti(ctx, p.optInCmd(), Completed(cmd))
+		defer resultsp.Put(resp)
+		// Transport errors only — wire replies are handled by the read
+		// loop. Checking .err (not .Error()) avoids double-touching.
+		if resp.s[1].err != nil {
+			p.cache.Cancel(ck, cc, resp.s[1].err)
+		}
+		return resp.s[1]
 	}
 	resp := p.DoMulti(
 		ctx,
@@ -1472,9 +1660,9 @@ func (p *pipe) DoCache(ctx context.Context, cmd Cacheable, ttl time.Duration) Re
 			}
 		}
 		p.cache.Cancel(ck, cc, err)
-		return newErrResult(err)
+		return NewErrorResult(err)
 	}
-	return newResult(exec[1], nil)
+	return NewResult(exec[1], nil)
 }
 
 func (p *pipe) doCacheMGet(ctx context.Context, cmd Cacheable, ttl time.Duration) RedisResult {
@@ -1483,7 +1671,10 @@ func (p *pipe) doCacheMGet(ctx context.Context, cmd Cacheable, ttl time.Duration
 	builder := cmds.NewBuilder(cmds.InitSlot)
 	result := RedisResult{val: RedisMessage{typ: '*'}}
 	mgetcc := cmds.MGetCacheCmd(cmd)
-	if mgetcc[0] == 'J' {
+	// mgetcc is length-prefixed now, so the JSON check has to look at the command
+	// name instead of the first byte of the cache command.
+	isJSONMGet := commands[0][0] == 'J'
+	if isJSONMGet {
 		keys-- // the last one of JSON.MGET is a path, not a key
 	}
 	entries := entriesp.Get(keys, keys)
@@ -1514,7 +1705,7 @@ func (p *pipe) doCacheMGet(ctx context.Context, cmd Cacheable, ttl time.Duration
 	if !rewrite.IsZero() {
 		var rewritten Completed
 		var keys int
-		if mgetcc[0] == 'J' { // rewrite JSON.MGET path
+		if isJSONMGet { // rewrite JSON.MGET path
 			rewritten = rewrite.Args(commands[len(commands)-1]).MultiGet()
 			keys = len(rewritten.Commands()) - 2
 		} else {
@@ -1544,7 +1735,7 @@ func (p *pipe) doCacheMGet(ctx context.Context, cmd Cacheable, ttl time.Duration
 			for _, key := range rewritten.Commands()[1 : keys+1] {
 				p.cache.Cancel(key, mgetcc, err)
 			}
-			return newErrResult(err)
+			return NewErrorResult(err)
 		}
 		defer func() {
 			for _, cmd := range multi[2 : len(multi)-1] {
@@ -1553,7 +1744,7 @@ func (p *pipe) doCacheMGet(ctx context.Context, cmd Cacheable, ttl time.Duration
 		}()
 		last := len(exec) - 1
 		if len(rewritten.Commands()) == len(commands) { // all cache misses
-			return newResult(exec[last], nil)
+			return NewResult(exec[last], nil)
 		}
 		partial = exec[last].values()
 	} else { // all cache hit
@@ -1566,7 +1757,7 @@ func (p *pipe) doCacheMGet(ctx context.Context, cmd Cacheable, ttl time.Duration
 	for i, entry := range entries.e {
 		v, err := entry.Wait(ctx)
 		if err != nil {
-			return newErrResult(err)
+			return NewErrorResult(err)
 		}
 		result.val.values()[i] = v
 	}
@@ -1587,7 +1778,9 @@ func (p *pipe) DoMultiCache(ctx context.Context, multi ...CacheableTTL) *redisre
 	if p.cache == nil {
 		commands := make([]Completed, len(multi))
 		for i, ct := range multi {
-			commands[i] = Completed(ct.Cmd)
+			cmd := ct.Cmd
+			cmds.ClearStaticTTL(&cmd)
+			commands[i] = Completed(cmd)
 		}
 		return p.DoMulti(ctx, commands...)
 	}
@@ -1604,26 +1797,47 @@ func (p *pipe) DoMultiCache(ctx context.Context, multi ...CacheableTTL) *redisre
 			panic(panicmgetcsc)
 		}
 	}
+	// All-or-nothing: stride-2 only when every cmd is tagged; otherwise
+	// stride-5 with the tag stripped so the static-TTL gate cannot fire
+	// on "QUEUED" inside MULTI/EXEC.
+	skipMultiExec := true
+	for _, ct := range multi {
+		if !cmds.IsStaticTTL(Completed(ct.Cmd)) {
+			skipMultiExec = false
+			break
+		}
+	}
+	// stride-2 [OPT_IN, cmd] vs. stride-5 [OPT_IN, MULTI, PTTL, cmd, EXEC].
 	if cache, ok := p.cache.(*lru); ok {
 		missed := cache.Flights(now, multi, results.s, entries.e)
 		for _, i := range missed {
 			ct := multi[i]
-			ck, _ := cmds.CacheKey(ct.Cmd)
-			missing = append(missing, p.optInCmd(), cmds.MultiCmd, cmds.NewCompleted([]string{"PTTL", ck}), Completed(ct.Cmd), cmds.ExecCmd)
+			if skipMultiExec {
+				missing = append(missing, p.optInCmd(), Completed(ct.Cmd))
+			} else {
+				ck, _ := cmds.CacheKey(ct.Cmd)
+				cmds.ClearStaticTTL(&ct.Cmd)
+				missing = append(missing, p.optInCmd(), cmds.MultiCmd, cmds.NewCompleted([]string{"PTTL", ck}), Completed(ct.Cmd), cmds.ExecCmd)
+			}
 		}
 	} else {
 		for i, ct := range multi {
 			ck, cc := cmds.CacheKey(ct.Cmd)
 			v, entry := p.cache.Flight(ck, cc, ct.TTL, now)
 			if v.typ != 0 { // cache hit for one key
-				results.s[i] = newResult(v, nil)
+				results.s[i] = NewResult(v, nil)
 				continue
 			}
 			if entry != nil {
 				entries.e[i] = entry // store entries for later entry.Wait() to avoid MGET deadlock each others.
 				continue
 			}
-			missing = append(missing, p.optInCmd(), cmds.MultiCmd, cmds.NewCompleted([]string{"PTTL", ck}), Completed(ct.Cmd), cmds.ExecCmd)
+			if skipMultiExec {
+				missing = append(missing, p.optInCmd(), Completed(ct.Cmd))
+			} else {
+				cmds.ClearStaticTTL(&ct.Cmd)
+				missing = append(missing, p.optInCmd(), cmds.MultiCmd, cmds.NewCompleted([]string{"PTTL", ck}), Completed(ct.Cmd), cmds.ExecCmd)
+			}
 		}
 	}
 
@@ -1631,27 +1845,57 @@ func (p *pipe) DoMultiCache(ctx context.Context, multi ...CacheableTTL) *redisre
 	if len(missing) > 0 {
 		resp = p.DoMulti(ctx, missing...)
 		defer resultsp.Put(resp)
-		for i := 4; i < len(resp.s); i += 5 {
-			if err := resp.s[i].Error(); err != nil {
-				if _, ok := err.(*RedisError); ok {
-					err = ErrDoCacheAborted
-					if preErr := resp.s[i-1].Error(); preErr != nil { // if {cmd} get a RedisError
-						if _, ok := preErr.(*RedisError); ok {
-							err = preErr
+		if !skipMultiExec {
+			// EXEC-level cancel on transaction abort; EXEC reply at offset 4 of each stride-5.
+			const stride, offset = 5, 4
+			for i := offset; i < len(resp.s); i += stride {
+				if err := resp.s[i].Error(); err != nil {
+					if _, ok := err.(*RedisError); ok {
+						err = ErrDoCacheAborted
+						if preErr := resp.s[i-1].Error(); preErr != nil { // if {cmd} get a RedisError
+							if _, ok := preErr.(*RedisError); ok {
+								err = preErr
+							}
 						}
 					}
+					ck, cc := cmds.CacheKey(Cacheable(missing[i-1]))
+					p.cache.Cancel(ck, cc, err)
 				}
-				ck, cc := cmds.CacheKey(Cacheable(missing[i-1]))
-				p.cache.Cancel(ck, cc, err)
+			}
+		} else {
+			// Static-TTL path: wire replies are resolved by the read
+			// loop, so only Cancel transport-error slots here.
+			const stride, offset = 2, 1
+			for i := offset; i < len(resp.s); i += stride {
+				if resp.s[i].err != nil {
+					ck, cc := cmds.CacheKey(Cacheable(missing[i]))
+					p.cache.Cancel(ck, cc, resp.s[i].err)
+				}
 			}
 		}
 	}
 
 	for i, entry := range entries.e {
-		results.s[i] = newResult(entry.Wait(ctx))
+		results.s[i] = NewResult(entry.Wait(ctx))
 	}
 
 	if len(missing) == 0 {
+		return results
+	}
+
+	if skipMultiExec {
+		// Stride-2 result walk: cmd reply at offset 1. The struct copy
+		// detaches resp.s[i] from its pooled backing slice.
+		const stride, offset = 2, 1
+		j := 0
+		for i := offset; i < len(resp.s); i += stride {
+			for ; j < len(results.s); j++ {
+				if results.s[j].val.typ == 0 && results.s[j].err == nil {
+					results.s[j] = resp.s[i]
+					break
+				}
+			}
+		}
 		return results
 	}
 
@@ -1669,9 +1913,9 @@ func (p *pipe) DoMultiCache(ctx context.Context, multi ...CacheableTTL) *redisre
 							}
 						}
 					}
-					results.s[j] = newErrResult(err)
+					results.s[j] = NewErrorResult(err)
 				} else {
-					results.s[j] = newResult(exec[len(exec)-1], nil)
+					results.s[j] = NewResult(exec[len(exec)-1], nil)
 				}
 				break
 			}
@@ -1724,6 +1968,7 @@ func (p *pipe) Error() error {
 
 func (p *pipe) Close() {
 	p.error.CompareAndSwap(nil, errClosing)
+	p.stopLifetimeTimer()
 	block := atomic.AddInt32(&p.blcksig, 1)
 	waits := p.incrWaits()
 	stopping1 := atomic.CompareAndSwapInt32(&p.state, 0, 2)
@@ -1734,15 +1979,30 @@ func (p *pipe) Close() {
 		}
 		if block == 1 && (stopping1 || stopping2) { // make sure there is no block cmd
 			p.incrWaits()
+			// The timer closes the connection after one second. That is the
+			// only way to unblock the two steps below when the peer is silent:
+			// PutOne waits for a free slot, <-ch waits for the reply. A closed
+			// connection makes the background loops fail and drain the queue,
+			// which frees a slot and answers the PING with an error. The timer
+			// costs a goroutine only when it fires.
+			//
+			// The drain runs in the background worker. Usually there is one: it
+			// is already running, or the branch above started it, or syncDo
+			// starts it when the closed connection breaks its read. But the
+			// other waiter that made the branch above skip may not be a syncDo:
+			// a concurrent Close, or a Do that sees the pipe already stopping,
+			// leaves without starting one. So the timer also starts the cleanup
+			// worker, which drains the queue without reading or writing the
+			// connection and is a no-op when a worker is already running.
+			var escape *time.Timer
+			if p.conn != nil {
+				escape = time.AfterFunc(time.Second, func() { p.failSync(errClosing) })
+			}
 			ch, _ := p.queue.PutOne(context.Background(), cmds.PingCmd)
-			select {
-			case <-ch:
-				p.decrWaits()
-			case <-time.After(time.Second):
-				go func(ch chan RedisResult) {
-					<-ch
-					p.decrWaits()
-				}(ch)
+			<-ch
+			p.decrWaits()
+			if escape != nil {
+				escape.Stop()
 			}
 		}
 	}
@@ -1750,6 +2010,9 @@ func (p *pipe) Close() {
 	atomic.AddInt32(&p.blcksig, -1)
 	if p.pingTimer != nil {
 		p.pingTimer.Stop()
+	}
+	if p.authTimer != nil {
+		p.authTimer.Stop()
 	}
 	if p.conn != nil {
 		p.conn.Close()
@@ -1759,18 +2022,52 @@ func (p *pipe) Close() {
 	}
 }
 
-func (p *pipe) StopTimer() bool {
-	if p.lftmTimer == nil {
-		return true
+func (p *pipe) stopLifetimeTimer() bool {
+	if p.lftmTimer != nil {
+		return p.lftmTimer.Stop()
 	}
-	return p.lftmTimer.Stop()
+	return true
+}
+
+// StopTimer pauses the timers of a pipe checked out from a pool, and ResetTimer
+// resumes them when the pipe is returned. The auth refresh keeps running while
+// a pipe is checked out: AUTH is an ordinary request, also on a subscribed RESP3
+// connection, a transaction is sent in one DoMulti so AUTH cannot land inside
+// it, and the reply of the refresh AUTH is ignored, see refreshAuth. A
+// dedicated pub/sub pipe would otherwise never be refreshed and be dropped by
+// the server once its credentials expire. Only a nobg pipe, as used by the
+// stream pool, still pauses the refresh: DoStream owns its connection
+// synchronously and cannot share it with a concurrent AUTH.
+func (p *pipe) StopTimer() bool {
+	stopped := p.stopLifetimeTimer()
+	if p.authTimer != nil && p.queue == nil {
+		stopped = p.authTimer.Stop() && stopped
+	}
+	return stopped
 }
 
 func (p *pipe) ResetTimer() bool {
-	if p.lftmTimer == nil || p.Error() != nil {
+	if p.Error() != nil {
 		return true
 	}
-	return p.lftmTimer.Reset(p.lftm)
+	reset := true
+	if p.lftmTimer != nil {
+		reset = p.lftmTimer.Reset(p.lftm)
+		// Close can race the initial error check and stop before this Reset.
+		if p.Error() != nil {
+			p.lftmTimer.Stop()
+		}
+	}
+	if p.authTimer != nil && p.queue == nil {
+		if at := p.authRefreshAt.Load(); at != nil && !at.IsZero() {
+			reset = p.authTimer.Reset(time.Until(*at)) && reset
+			// Same race as above, with Close or _background stopping authTimer.
+			if p.Error() != nil {
+				p.authTimer.Stop()
+			}
+		}
+	}
+	return reset
 }
 
 func (p *pipe) expired() {

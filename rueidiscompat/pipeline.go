@@ -31,7 +31,6 @@ import (
 	"errors"
 	"runtime"
 	"time"
-	"unsafe"
 
 	"github.com/redis/rueidis"
 )
@@ -50,7 +49,7 @@ import (
 // To avoid this: it is a good idea to use reasonable bigger read/write timeouts
 // depends on your batch size and/or use TxPipeline.
 type Pipeliner interface {
-	CoreCmdable
+	Cmdable
 
 	// Len is to obtain the number of commands in the pipeline that have not yet been executed.
 	Len() int
@@ -67,13 +66,9 @@ type Pipeliner interface {
 }
 
 var _ Pipeliner = (*Pipeline)(nil)
+var _ Cmdable = (*Pipeline)(nil)
 
-type proxyresult struct {
-	err error
-	val rueidis.RedisMessage
-}
-
-var placeholder = proxyresult{err: errors.New("the pipeline has not been executed")}
+var errPipelineNotExecuted = errors.New("the pipeline has not been executed")
 
 type proxy struct {
 	rueidis.Client
@@ -82,7 +77,7 @@ type proxy struct {
 
 func (p *proxy) Do(_ context.Context, cmd rueidis.Completed) rueidis.RedisResult {
 	p.cmds = append(p.cmds, cmd)
-	return *(*rueidis.RedisResult)(unsafe.Pointer(&placeholder))
+	return rueidis.NewErrorResult(errPipelineNotExecuted)
 }
 
 func newPipeline(real rueidis.Client) *Pipeline {
@@ -373,6 +368,10 @@ func (c *Pipeline) Get(ctx context.Context, key string) *StringCmd {
 	return ret
 }
 
+func (c *Pipeline) GetToBuffer(ctx context.Context, key string, buf []byte) *ZeroCopyStringCmd {
+	panic("GetToBuffer is not supported in Pipeline")
+}
+
 func (c *Pipeline) GetRange(ctx context.Context, key string, start, end int64) *StringCmd {
 	ret := c.comp.GetRange(ctx, key, start, end)
 	c.rets = append(c.rets, ret)
@@ -433,6 +432,12 @@ func (c *Pipeline) MSetNX(ctx context.Context, values ...any) *BoolCmd {
 	return ret
 }
 
+func (c *Pipeline) MSetEX(ctx context.Context, args MSetEXArgs, values ...any) *IntCmd {
+	ret := c.comp.MSetEX(ctx, args, values...)
+	c.rets = append(c.rets, ret)
+	return ret
+}
+
 func (c *Pipeline) Set(ctx context.Context, key string, value any, expiration time.Duration) *StatusCmd {
 	ret := c.comp.Set(ctx, key, value, expiration)
 	c.rets = append(c.rets, ret)
@@ -465,6 +470,12 @@ func (c *Pipeline) SetXX(ctx context.Context, key string, value any, expiration 
 
 func (c *Pipeline) SetRange(ctx context.Context, key string, offset int64, value string) *IntCmd {
 	ret := c.comp.SetRange(ctx, key, offset, value)
+	c.rets = append(c.rets, ret)
+	return ret
+}
+
+func (c *Pipeline) SetFromBuffer(ctx context.Context, key string, buf []byte) *StatusCmd {
+	ret := c.comp.SetFromBuffer(ctx, key, buf)
 	c.rets = append(c.rets, ret)
 	return ret
 }
@@ -1171,6 +1182,12 @@ func (c *Pipeline) XAck(ctx context.Context, stream, group string, ids ...string
 	return ret
 }
 
+func (c *Pipeline) XNack(ctx context.Context, a XNackArgs) *IntCmd {
+	ret := c.comp.XNack(ctx, a)
+	c.rets = append(c.rets, ret)
+	return ret
+}
+
 func (c *Pipeline) XPending(ctx context.Context, stream, group string) *XPendingCmd {
 	ret := c.comp.XPending(ctx, stream, group)
 	c.rets = append(c.rets, ret)
@@ -1717,6 +1734,12 @@ func (c *Pipeline) Info(ctx context.Context, section ...string) *StringCmd {
 	return ret
 }
 
+func (c *Pipeline) InfoMap(ctx context.Context, section ...string) *StringStringStringMapCmd {
+	ret := c.comp.InfoMap(ctx, section...)
+	c.rets = append(c.rets, ret)
+	return ret
+}
+
 func (c *Pipeline) LastSave(ctx context.Context) *IntCmd {
 	ret := c.comp.LastSave(ctx)
 	c.rets = append(c.rets, ret)
@@ -1753,14 +1776,38 @@ func (c *Pipeline) SlaveOf(ctx context.Context, host, port string) *StatusCmd {
 	return ret
 }
 
+func (c *Pipeline) ReplicaOf(ctx context.Context, host, port string) *StatusCmd {
+	ret := c.comp.ReplicaOf(ctx, host, port)
+	c.rets = append(c.rets, ret)
+	return ret
+}
+
 func (c *Pipeline) SlowLogGet(ctx context.Context, num int64) *SlowLogCmd {
 	ret := c.comp.SlowLogGet(ctx, num)
 	c.rets = append(c.rets, ret)
 	return ret
 }
 
+func (c *Pipeline) SlowLogLen(ctx context.Context) *IntCmd {
+	ret := c.comp.SlowLogLen(ctx)
+	c.rets = append(c.rets, ret)
+	return ret
+}
+
 func (c *Pipeline) SlowLogReset(ctx context.Context) *StatusCmd {
 	ret := c.comp.SlowLogReset(ctx)
+	c.rets = append(c.rets, ret)
+	return ret
+}
+
+func (c *Pipeline) Latency(ctx context.Context) *LatencyCmd {
+	ret := c.comp.Latency(ctx)
+	c.rets = append(c.rets, ret)
+	return ret
+}
+
+func (c *Pipeline) LatencyReset(ctx context.Context, events ...interface{}) *StatusCmd {
+	ret := c.comp.LatencyReset(ctx, events...)
 	c.rets = append(c.rets, ret)
 	return ret
 }
@@ -2199,6 +2246,24 @@ func (c *Pipeline) ACLList(ctx context.Context) *StringSliceCmd {
 
 func (c *Pipeline) ACLCatArgs(ctx context.Context, options *ACLCatArgs) *StringSliceCmd {
 	ret := c.comp.ACLCatArgs(ctx, options)
+	c.rets = append(c.rets, ret)
+	return ret
+}
+
+func (c *Pipeline) ACLUsers(ctx context.Context) *StringSliceCmd {
+	ret := c.comp.ACLUsers(ctx)
+	c.rets = append(c.rets, ret)
+	return ret
+}
+
+func (c *Pipeline) ACLWhoAmI(ctx context.Context) *StringCmd {
+	ret := c.comp.ACLWhoAmI(ctx)
+	c.rets = append(c.rets, ret)
+	return ret
+}
+
+func (c *Pipeline) ACLGenPass(ctx context.Context, bit int) *StringCmd {
+	ret := c.comp.ACLGenPass(ctx, bit)
 	c.rets = append(c.rets, ret)
 	return ret
 }
@@ -3161,6 +3226,46 @@ func (c *Pipeline) ModuleLoadex(ctx context.Context, conf *ModuleLoadexConfig) *
 	ret := c.comp.ModuleLoadex(ctx, conf)
 	c.rets = append(c.rets, ret)
 	return ret
+}
+
+func (c *Pipeline) Cache(_ time.Duration) CacheCompat {
+	panic("not implemented")
+}
+
+func (c *Pipeline) Subscribe(_ context.Context, _ ...string) PubSub {
+	panic("not implemented")
+}
+
+func (c *Pipeline) PSubscribe(_ context.Context, _ ...string) PubSub {
+	panic("not implemented")
+}
+
+func (c *Pipeline) SSubscribe(_ context.Context, _ ...string) PubSub {
+	panic("not implemented")
+}
+
+func (c *Pipeline) Watch(_ context.Context, _ func(Tx) error, _ ...string) error {
+	panic("not implemented")
+}
+
+func (c *Pipeline) Wait(ctx context.Context, numreplicas int64, timeout time.Duration) *IntCmd {
+	ret := c.comp.Wait(ctx, numreplicas, timeout)
+	c.rets = append(c.rets, ret)
+	return ret
+}
+
+func (c *Pipeline) WaitAOF(ctx context.Context, numlocal, numreplicas int64, timeout time.Duration) *IntSliceCmd {
+	ret := c.comp.WaitAOF(ctx, numlocal, numreplicas, timeout)
+	c.rets = append(c.rets, ret)
+	return ret
+}
+
+func (c *Pipeline) ForEachMaster(_ context.Context, _ func(ctx context.Context, client Cmdable) error) error {
+	panic("not implemented")
+}
+
+func (c *Pipeline) Client() rueidis.Client {
+	return c.comp.client.(*proxy).Client
 }
 
 // Len returns the number of queued commands.

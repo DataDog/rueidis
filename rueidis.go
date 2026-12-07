@@ -87,6 +87,8 @@ var (
 	ErrNoSendToReplicas = errors.New("no SendToReplicas provided for standalone client with replicas")
 	// ErrWrongPipelineMultiplex means wrong value for ClientOption.PipelineMultiplex
 	ErrWrongPipelineMultiplex = errors.New("ClientOption.PipelineMultiplex must not be bigger than MaxPipelineMultiplex")
+	// ErrMaxFlushDelayWithYieldBeforeFlush means both ClientOption.MaxFlushDelay and ClientOption.YieldBeforeFlush are set
+	ErrMaxFlushDelayWithYieldBeforeFlush = errors.New("ClientOption.MaxFlushDelay and ClientOption.YieldBeforeFlush cannot be used together")
 	// ErrDedicatedClientRecycled means the caller attempted to use the dedicated client which has been already recycled (after canceled/closed).
 	ErrDedicatedClientRecycled = errors.New("dedicated client should not be used after recycled")
 	// DisableClientSetInfo is the value that can be used for ClientOption.ClientSetInfo to disable making the CLIENT SETINFO command
@@ -241,7 +243,13 @@ type ClientOption struct {
 	// connection without extra delays. Depending on network latency and application-specific conditions, the value
 	// of MaxFlushDelay may vary, something like 20 microseconds should not affect latency/throughput a lot but still
 	// produce notable CPU usage reduction under load. Ref: https://github.com/redis/rueidis/issues/156
+	// It cannot be used together with YieldBeforeFlush.
 	MaxFlushDelay time.Duration
+
+	// YieldBeforeFlush makes the pipeline write loop yield once before flushing when other callers are using the
+	// same connection, so that their commands join the same write system call. It reduces CPU usage like
+	// MaxFlushDelay but without a fixed delay. It cannot be used together with MaxFlushDelay.
+	YieldBeforeFlush bool
 
 	// ClusterOption is the options for the redis cluster client.
 	ClusterOption ClusterOption
@@ -301,6 +309,25 @@ type SentinelOption struct {
 	Username   string
 	Password   string
 	ClientName string
+
+	// TopologyRefreshInterval, when > 0, periodically reconciles this client's
+	// targets with the sentinels, in addition to reacting to +switch-master
+	// PUB/SUB events. Zero disables it (the default); a negative value is
+	// rejected. A few seconds is a reasonable value; 5s works well. There is no
+	// benefit to a very small interval: it only adds load on the sentinels, and
+	// recovery just needs to catch a missed event, not react instantly.
+	//
+	// Enabling it is recommended. Sentinel topology tracking is otherwise
+	// purely event-driven, and unlike the cluster client the sentinel client
+	// has no reactive fallback: a demoted master stays alive so no connection
+	// closes (SetOnCloseHook never fires), and a replication role change causes
+	// no MOVED. A single missed +switch-master then binds the client to the old
+	// master until it is restarted, and periodic reconciliation is the only
+	// thing that recovers from it.
+	//
+	// It reconciles whichever targets the client uses: the master by default,
+	// the replica under ReplicaOnly, and both under SendToReplicas.
+	TopologyRefreshInterval time.Duration
 }
 
 // ClusterOption is the options for the redis cluster client.
@@ -315,6 +342,17 @@ type ClusterOption struct {
 	// If set to a positive value, the client will return an error after that many MOVED|ASK redirects.
 	// This helps prevent infinite redirect loops in case of cluster misconfiguration.
 	MaxMovedRedirections int
+
+	// PreferInitAddressRefresh only uses ClientOption.InitAddress nodes during cluster topology refresh.
+	PreferInitAddressRefresh bool
+
+	// PreferClusterShards uses CLUSTER SHARDS instead of CLUSTER SLOTS to refresh the cluster topology
+	// on servers with version >= 7 (by default CLUSTER SHARDS is only used on version >= 8).
+	// CLUSTER SHARDS reports the per-node "health" field, which lets the client drop nodes that are not
+	// online (e.g. LOADING during a failover) instead of routing to them.
+	// Enable this ONLY if your engine's CLUSTER SHARDS is fixed: Valkey >= 7.2.6 or Redis >= 8.0.
+	// Do NOT enable it on Redis 7.x: its CLUSTER SHARDS returns wrong topology after a failover.
+	PreferClusterShards bool
 }
 
 // StandaloneOption is the options for the standalone client.
@@ -430,6 +468,22 @@ type DedicatedClient interface {
 
 // CoreClient is the minimum interface shared by the Client and the DedicatedClient.
 type CoreClient interface {
+	CommandClient
+
+	// Receive accepts SUBSCRIBE, SSUBSCRIBE, PSUBSCRIBE command and a message handler.
+	// Receive will block and then return value only when the following cases:
+	//   1. return nil when received any unsubscribe/punsubscribe message related to the provided `subscribe` command.
+	//   2. return ErrClosing when the client is closed manually.
+	//   3. return ctx.Err() when the `ctx` is done.
+	//   4. return non-nil err when the provided `subscribe` command failed.
+	Receive(ctx context.Context, subscribe Completed, fn func(msg PubSubMessage)) error
+	// Close will make further calls to the client be rejected with ErrClosing,
+	// and Close will wait until all pending calls finished.
+	Close()
+}
+
+// CommandClient is a public interface that only exposes the B(), Do(), and DoMulti() methods of a client.
+type CommandClient interface {
 	// B is the getter function to the command builder for the client
 	// If the client is a cluster client, the command builder also prohibits cross-key slots in one command.
 	B() Builder
@@ -442,16 +496,6 @@ type CoreClient interface {
 	// DoMulti takes multiple redis commands and sends them together, reducing RTT from the user code.
 	// The multi parameters are recycled after passing into DoMulti() and should not be reused.
 	DoMulti(ctx context.Context, multi ...Completed) (resp []RedisResult)
-	// Receive accepts SUBSCRIBE, SSUBSCRIBE, PSUBSCRIBE command and a message handler.
-	// Receive will block and then return value only when the following cases:
-	//   1. return nil when received any unsubscribe/punsubscribe message related to the provided `subscribe` command.
-	//   2. return ErrClosing when the client is closed manually.
-	//   3. return ctx.Err() when the `ctx` is done.
-	//   4. return non-nil err when the provided `subscribe` command failed.
-	Receive(ctx context.Context, subscribe Completed, fn func(msg PubSubMessage)) error
-	// Close will make further calls to the client be rejected with ErrClosing,
-	// and Close will wait until all pending calls finished.
-	Close()
 }
 
 // CT is a shorthand constructor for CacheableTTL
@@ -474,6 +518,8 @@ type AuthCredentialsContext struct {
 type AuthCredentials struct {
 	Username string
 	Password string
+	// RefreshAfter schedules AuthCredentialsFn to be called again at this time.
+	RefreshAfter time.Time
 }
 
 // NewClient uses ClientOption to initialize the Client for both a cluster client and a single client.
@@ -483,6 +529,9 @@ func NewClient(option ClientOption) (client Client, err error) {
 	// Validate configuration conflicts early
 	if option.Standalone.EnableRedirect && len(option.Standalone.ReplicaAddress) > 0 {
 		return nil, errors.New("EnableRedirect and ReplicaAddress cannot be used together")
+	}
+	if option.MaxFlushDelay > 0 && option.YieldBeforeFlush {
+		return nil, ErrMaxFlushDelayWithYieldBeforeFlush
 	}
 
 	if option.ReadBufferEachConn < 32 { // the buffer should be able to hold an int64 string at least
@@ -522,23 +571,23 @@ func NewClient(option ClientOption) (client Client, err error) {
 	}
 	if option.Sentinel.MasterSet != "" {
 		option.PipelineMultiplex = singleClientMultiplex(option.PipelineMultiplex)
-		return newSentinelClient(&option, makeConn, newRetryer(option.RetryDelay))
+		return toClient(newSentinelClient(&option, makeConn, newRetryer(option.RetryDelay)))
 	}
 
 	if option.Standalone.EnableRedirect {
 		option.PipelineMultiplex = singleClientMultiplex(option.PipelineMultiplex)
-		return newStandaloneClient(&option, makeConn, newRetryer(option.RetryDelay))
+		return toClient(newStandaloneClient(&option, makeConn, newRetryer(option.RetryDelay)))
 	}
 	if len(option.Standalone.ReplicaAddress) > 0 {
 		if option.SendToReplicas == nil {
 			return nil, ErrNoSendToReplicas
 		}
 		option.PipelineMultiplex = singleClientMultiplex(option.PipelineMultiplex)
-		return newStandaloneClient(&option, makeConn, newRetryer(option.RetryDelay))
+		return toClient(newStandaloneClient(&option, makeConn, newRetryer(option.RetryDelay)))
 	}
 	if option.ForceSingleClient {
 		option.PipelineMultiplex = singleClientMultiplex(option.PipelineMultiplex)
-		return newSingleClient(&option, nil, makeConn, newRetryer(option.RetryDelay))
+		return toClient(newSingleClient(&option, nil, makeConn, newRetryer(option.RetryDelay)))
 	}
 	if client, err = newClusterClient(&option, makeConn, newRetryer(option.RetryDelay)); err != nil {
 		if client == (*clusterClient)(nil) {
@@ -546,7 +595,7 @@ func NewClient(option ClientOption) (client Client, err error) {
 		}
 		if len(option.InitAddress) == 1 && (err.Error() == redisErrMsgCommandNotAllow || strings.Contains(strings.ToUpper(err.Error()), "CLUSTER")) {
 			option.PipelineMultiplex = singleClientMultiplex(option.PipelineMultiplex)
-			client, err = newSingleClient(&option, client.(*clusterClient).single(), makeConn, newRetryer(option.RetryDelay))
+			client, err = toClient(newSingleClient(&option, client.(*clusterClient).single(), makeConn, newRetryer(option.RetryDelay)))
 		} else {
 			client.Close()
 			return nil, err
@@ -593,3 +642,14 @@ var (
 	// errConnExpired means the wrong connection that ClientOption.ConnLifetime had passed since connecting
 	errConnExpired = errors.New("connection is expired")
 )
+
+// toClient keeps a nil concrete client from escaping as a non-nil Client interface.
+func toClient[P interface {
+	*T
+	Client
+}, T any](c P, err error) (Client, error) {
+	if c == nil {
+		return nil, err
+	}
+	return c, err
+}

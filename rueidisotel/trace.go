@@ -15,10 +15,13 @@ import (
 )
 
 var (
-	name   = "github.com/redis/rueidis"
-	kind   = trace.WithSpanKind(trace.SpanKindClient)
-	dbattr = attribute.String("db.system", "redis")
-	dbstmt = attribute.Key("db.statement")
+	name        = "github.com/redis/rueidis"
+	kind        = trace.WithSpanKind(trace.SpanKindClient)
+	dbattr      = attribute.String("db.system", "redis")
+	dbstmt      = attribute.Key("db.statement")
+	cacheHit    = attribute.Key("db.cache.hit")
+	cacheMiss   = attribute.Key("db.cache.miss")
+	cacheSource = attribute.Key("db.cache.source")
 )
 
 type contextKey struct{}
@@ -131,6 +134,8 @@ type SpanNameFormatterFunc func(ctx context.Context, op string) string
 type commandMetrics struct {
 	duration          metric.Float64Histogram
 	errors            metric.Int64Counter
+	cacheLocalOpts    []metric.RecordOption
+	cacheRemoteOpts   []metric.RecordOption
 	addOpts           []metric.AddOption
 	recordOpts        []metric.RecordOption
 	opAttr            bool
@@ -147,8 +152,8 @@ var (
 	}
 )
 
-func (c *commandMetrics) recordDuration(ctx context.Context, op string, startTime time.Time) {
-	count := len(c.recordOpts)
+func (c *commandMetrics) recordDuration(ctx context.Context, op string, startTime time.Time, base *[]metric.RecordOption) {
+	count := len(*base)
 
 	var opOpt metric.RecordOption
 	if c.opAttr {
@@ -163,8 +168,8 @@ func (c *commandMetrics) recordDuration(ctx context.Context, op string, startTim
 	}
 
 	var opts *[]metric.RecordOption
-	if count == len(c.recordOpts) {
-		opts = &c.recordOpts
+	if count == len(*base) {
+		opts = base
 	} else {
 		opts = metricRecordOptionPool.Get().(*[]metric.RecordOption)
 		defer func() {
@@ -173,7 +178,7 @@ func (c *commandMetrics) recordDuration(ctx context.Context, op string, startTim
 		}()
 
 		*opts = slices.Grow(*opts, count)
-		*opts = append(*opts, c.recordOpts...)
+		*opts = append(*opts, *base...)
 		if opOpt != nil {
 			*opts = append(*opts, opOpt)
 		}
@@ -183,6 +188,16 @@ func (c *commandMetrics) recordDuration(ctx context.Context, op string, startTim
 	}
 
 	c.duration.Record(ctx, time.Since(startTime).Seconds(), *opts...)
+}
+
+func (c *commandMetrics) cacheSourceOpts(hits, total int) *[]metric.RecordOption {
+	if total == 0 {
+		return &c.recordOpts
+	}
+	if hits == total {
+		return &c.cacheLocalOpts
+	}
+	return &c.cacheRemoteOpts
 }
 
 func (c *commandMetrics) recordError(ctx context.Context, op string, err error) {
@@ -239,6 +254,7 @@ type otelclient struct {
 	tAttrs          trace.SpanStartEventOption
 	dbStmtFunc      StatementFunc
 	histogramOption HistogramOption
+	metricAttrs     []attribute.KeyValue
 	commandMetrics
 }
 
@@ -248,7 +264,7 @@ func (o *otelclient) B() rueidis.Builder {
 
 func (o *otelclient) Do(ctx context.Context, cmd rueidis.Completed) (resp rueidis.RedisResult) {
 	op := o.opNameResolver.OpName(ctx, cmd)
-	defer o.recordDuration(ctx, op, time.Now())
+	defer o.recordDuration(ctx, op, time.Now(), &o.recordOpts)
 
 	ctx, span := o.start(ctx, op, sum(cmd.Commands()))
 	if o.dbStmtFunc != nil {
@@ -263,7 +279,7 @@ func (o *otelclient) Do(ctx context.Context, cmd rueidis.Completed) (resp rueidi
 
 func (o *otelclient) DoMulti(ctx context.Context, multi ...rueidis.Completed) (resp []rueidis.RedisResult) {
 	op := o.opNameResolver.MultiOpName(ctx, multi)
-	defer o.recordDuration(ctx, op, time.Now())
+	defer o.recordDuration(ctx, op, time.Now(), &o.recordOpts)
 
 	ctx, span := o.start(ctx, op, multiSum(multi))
 	resp = o.client.DoMulti(ctx, multi...)
@@ -275,7 +291,7 @@ func (o *otelclient) DoMulti(ctx context.Context, multi ...rueidis.Completed) (r
 
 func (o *otelclient) DoStream(ctx context.Context, cmd rueidis.Completed) (resp rueidis.RedisResultStream) {
 	op := o.opNameResolver.OpName(ctx, cmd)
-	defer o.recordDuration(ctx, op, time.Now())
+	defer o.recordDuration(ctx, op, time.Now(), &o.recordOpts)
 
 	ctx, span := o.start(ctx, op, sum(cmd.Commands()))
 	if o.dbStmtFunc != nil {
@@ -290,7 +306,7 @@ func (o *otelclient) DoStream(ctx context.Context, cmd rueidis.Completed) (resp 
 
 func (o *otelclient) DoMultiStream(ctx context.Context, multi ...rueidis.Completed) (resp rueidis.MultiRedisResultStream) {
 	op := o.opNameResolver.MultiOpName(ctx, multi)
-	defer o.recordDuration(ctx, op, time.Now())
+	defer o.recordDuration(ctx, op, time.Now(), &o.recordOpts)
 
 	ctx, span := o.start(ctx, op, multiSum(multi))
 	resp = o.client.DoMultiStream(ctx, multi...)
@@ -301,7 +317,7 @@ func (o *otelclient) DoMultiStream(ctx context.Context, multi ...rueidis.Complet
 
 func (o *otelclient) DoCache(ctx context.Context, cmd rueidis.Cacheable, ttl time.Duration) (resp rueidis.RedisResult) {
 	op := o.opNameResolver.OpName(ctx, rueidis.Completed(cmd))
-	defer o.recordDuration(ctx, op, time.Now())
+	startTime := time.Now()
 
 	ctx, span := o.start(ctx, op, sum(cmd.Commands()))
 	if o.dbStmtFunc != nil {
@@ -310,23 +326,46 @@ func (o *otelclient) DoCache(ctx context.Context, cmd rueidis.Cacheable, ttl tim
 
 	resp = o.client.DoCache(ctx, cmd, ttl)
 	o.recordCacheHitMiss(ctx, resp)
+	hitCount, missCount := 0, 0
+	if resp.NonRedisError() == nil {
+		if resp.IsCacheHit() {
+			hitCount++
+		} else {
+			missCount++
+		}
+	}
+	span.SetAttributes(cacheHit.Int(hitCount), cacheMiss.Int(missCount))
 	o.end(span, resp.Error())
 	o.recordError(ctx, op, resp.Error())
+	o.recordDuration(ctx, op, startTime, o.cacheSourceOpts(hitCount, 1))
+
 	return
 }
 
 func (o *otelclient) DoMultiCache(ctx context.Context, multi ...rueidis.CacheableTTL) (resps []rueidis.RedisResult) {
 	op := o.opNameResolver.MultiCacheableOpName(ctx, multi)
-	defer o.recordDuration(ctx, op, time.Now())
+	startTime := time.Now()
 
 	ctx, span := o.start(ctx, op, multiCacheableSum(multi))
 	resps = o.client.DoMultiCache(ctx, multi...)
+
+	hitCount, missCount := 0, 0
 	for _, resp := range resps {
 		o.recordCacheHitMiss(ctx, resp)
+		if resp.NonRedisError() == nil {
+			if resp.IsCacheHit() {
+				hitCount++
+			} else {
+				missCount++
+			}
+		}
 	}
+	span.SetAttributes(cacheHit.Int(hitCount), cacheMiss.Int(missCount))
 	err := firstError(resps)
 	o.end(span, err)
 	o.recordError(ctx, op, err)
+	o.recordDuration(ctx, op, startTime, o.cacheSourceOpts(hitCount, len(resps)))
+
 	return
 }
 
@@ -443,7 +482,7 @@ func (d *dedicated) B() rueidis.Builder {
 
 func (d *dedicated) Do(ctx context.Context, cmd rueidis.Completed) (resp rueidis.RedisResult) {
 	op := d.opNameResolver.OpName(ctx, cmd)
-	defer d.recordDuration(ctx, op, time.Now())
+	defer d.recordDuration(ctx, op, time.Now(), &d.recordOpts)
 
 	ctx, span := d.start(ctx, op, sum(cmd.Commands()))
 	if d.dbStmtFunc != nil {
@@ -458,7 +497,7 @@ func (d *dedicated) Do(ctx context.Context, cmd rueidis.Completed) (resp rueidis
 
 func (d *dedicated) DoMulti(ctx context.Context, multi ...rueidis.Completed) (resp []rueidis.RedisResult) {
 	op := d.opNameResolver.MultiOpName(ctx, multi)
-	defer d.recordDuration(ctx, op, time.Now())
+	defer d.recordDuration(ctx, op, time.Now(), &d.recordOpts)
 
 	ctx, span := d.start(ctx, op, multiSum(multi))
 	resp = d.client.DoMulti(ctx, multi...)

@@ -35,6 +35,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/redis/rueidis"
 	"github.com/redis/rueidis/mock"
 	"go.uber.org/mock/gomock"
 )
@@ -65,8 +66,8 @@ func testAdapterPipeline(resp3 bool) {
 		rets, err := adapter.Pipelined(ctx, func(pipe Pipeliner) error {
 			echo = pipe.Echo(ctx, "hello")
 			ping = pipe.Ping(ctx)
-			Expect(echo.Err()).To(MatchError(placeholder.err))
-			Expect(ping.Err()).To(MatchError(placeholder.err))
+			Expect(echo.Err()).To(MatchError(errPipelineNotExecuted))
+			Expect(ping.Err()).To(MatchError(errPipelineNotExecuted))
 			return nil
 		})
 		Expect(err).NotTo(HaveOccurred())
@@ -83,8 +84,8 @@ func testAdapterPipeline(resp3 bool) {
 		pipe := adapter.Pipeline()
 		echo := pipe.Echo(ctx, "hello")
 		ping := pipe.Ping(ctx)
-		Expect(echo.Err()).To(MatchError(placeholder.err))
-		Expect(ping.Err()).To(MatchError(placeholder.err))
+		Expect(echo.Err()).To(MatchError(errPipelineNotExecuted))
+		Expect(ping.Err()).To(MatchError(errPipelineNotExecuted))
 		Expect(pipe.Len()).To(Equal(2))
 
 		rets, err := pipe.Exec(ctx)
@@ -99,6 +100,33 @@ func testAdapterPipeline(resp3 bool) {
 		Expect(ping.Val()).To(Equal("PONG"))
 	})
 
+	It("should Pipeline Latency and LatencyReset", func() {
+		pipe := adapter.Pipeline()
+		latency := pipe.Latency(ctx)
+		reset := pipe.LatencyReset(ctx)
+		Expect(latency.Err()).To(MatchError(errPipelineNotExecuted))
+		Expect(reset.Err()).To(MatchError(errPipelineNotExecuted))
+		Expect(pipe.Len()).To(Equal(2))
+
+		rets, err := pipe.Exec(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pipe.Len()).To(Equal(0))
+		Expect(rets).To(HaveLen(2))
+		Expect(rets[0]).To(Equal(latency))
+		Expect(rets[1]).To(Equal(reset))
+		Expect(latency.Err()).NotTo(HaveOccurred())
+		Expect(latency.Val()).NotTo(BeNil())
+		Expect(reset.Err()).NotTo(HaveOccurred())
+	})
+
+	It("should panic for GetToBuffer in Pipeline", func() {
+		pipe := adapter.Pipeline()
+
+		Expect(func() {
+			pipe.GetToBuffer(ctx, "key", make([]byte, 10))
+		}).To(Panic())
+	})
+
 	It("should Discard", func() {
 		pipe := adapter.Pipeline()
 		echo := pipe.Echo(ctx, "hello")
@@ -111,8 +139,8 @@ func testAdapterPipeline(resp3 bool) {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(rets).To(HaveLen(0))
 
-		Expect(echo.Err()).To(MatchError(placeholder.err))
-		Expect(ping.Err()).To(MatchError(placeholder.err))
+		Expect(echo.Err()).To(MatchError(errPipelineNotExecuted))
+		Expect(ping.Err()).To(MatchError(errPipelineNotExecuted))
 	})
 
 	if resp3 {
@@ -192,8 +220,10 @@ func TestPipeliner(t *testing.T) {
 		p.MGet(ctx, "1", "2")
 		p.MSet(ctx, 1, 2)
 		p.MSetNX(ctx, 1, 2)
+		p.MSetEX(ctx, MSetEXArgs{Expiration: &ExpirationOption{Mode: EX, Value: 1}}, 1, 2)
 		p.Set(ctx, "1", 2, time.Second)
 		p.SetArgs(ctx, "1", 2, SetArgs{})
+		p.SetFromBuffer(ctx, "1", []byte("3"))
 		p.SetEX(ctx, "1", 2, time.Second)
 		p.SetNX(ctx, "1", 2, time.Second)
 		p.SetXX(ctx, "1", 2, time.Second)
@@ -325,6 +355,10 @@ func TestPipeliner(t *testing.T) {
 		p.XGroupDelConsumer(ctx, "1", "2", "3")
 		p.XReadGroup(ctx, XReadGroupArgs{Group: "group", Consumer: "consumer", Streams: []string{"stream", ">"}})
 		p.XAck(ctx, "1", "2", "3", "4")
+		retryCount := uint64(5)
+		p.XNack(ctx, XNackArgs{Stream: "1", Group: "2", Mode: XNackModeSilent, IDs: []string{"3", "4"}})
+		p.XNack(ctx, XNackArgs{Stream: "1", Group: "2", Mode: XNackModeFail, IDs: []string{"3"}, RetryCount: &retryCount})
+		p.XNack(ctx, XNackArgs{Stream: "1", Group: "2", Mode: XNackModeFatal, IDs: []string{"3"}, RetryCount: &retryCount, Force: true})
 		p.XPending(ctx, "1", "2")
 		p.XPendingExt(ctx, XPendingExtArgs{Stream: "stream", Group: "group", Start: "-", End: "+", Count: 10, Consumer: "consumer"})
 		p.XClaim(ctx, XClaimArgs{Stream: "stream", Group: "group", Consumer: "consumer", Messages: []string{"1-0", "2-0", "3-0"}})
@@ -370,6 +404,7 @@ func TestPipeliner(t *testing.T) {
 		p.ZRangeArgsWithScores(ctx, ZRangeArgs{Key: "zset", Start: 4, Stop: 1, ByScore: true, Rev: true, Offset: 1, Count: 2})
 		p.ZRangeStore(ctx, "1", ZRangeArgs{Key: "zset", Start: 4, Stop: 1, ByScore: true, Rev: true, Offset: 1, Count: 2})
 		p.ZRank(ctx, "1", "2")
+		p.InfoMap(ctx)
 		p.ZRankWithScore(ctx, "1", "2")
 		p.ZRem(ctx, "1", "1", "2")
 		p.ZRemRangeByRank(ctx, "1", 1, 2)
@@ -421,6 +456,8 @@ func TestPipeliner(t *testing.T) {
 		p.ShutdownSave(ctx)
 		p.ShutdownNoSave(ctx)
 		p.Time(ctx)
+		p.Wait(ctx, 1, time.Second)
+		p.WaitAOF(ctx, 0, 1, time.Second)
 		p.DebugObject(ctx, "1")
 		p.ReadOnly(ctx)
 		p.ReadWrite(ctx)
@@ -489,6 +526,9 @@ func TestPipeliner(t *testing.T) {
 		p.ACLLog(ctx, 1)
 		p.ACLCat(ctx)
 		p.ACLList(ctx)
+		p.ACLUsers(ctx)
+		p.ACLWhoAmI(ctx)
+		p.ACLGenPass(ctx, 128)
 		p.ACLLogReset(ctx)
 		p.ACLCatArgs(ctx, &ACLCatArgs{Category: "read"})
 		p.TFunctionLoad(ctx, "1")
@@ -623,8 +663,12 @@ func TestPipeliner(t *testing.T) {
 		p.JSONToggle(ctx, "1", "1")
 		p.JSONType(ctx, "1", "1")
 		p.SlaveOf(ctx, "NO", "ONE")
+		p.ReplicaOf(ctx, "NO", "ONE")
 		p.SlowLogGet(ctx, 1)
+		p.SlowLogLen(ctx)
 		p.SlowLogReset(ctx)
+		p.Latency(ctx)
+		p.LatencyReset(ctx)
 		p.ClusterMyShardID(ctx)
 		p.ModuleLoadex(ctx, &ModuleLoadexConfig{
 			Path: "/",
@@ -632,15 +676,15 @@ func TestPipeliner(t *testing.T) {
 			Args: []any{"1", "2"},
 		})
 
-		if n := len(p.rets); n != 491 {
+		if n := len(p.rets); n != 506 {
 			t.Fatalf("unexpected pipeline calls: %v", n)
 		}
 		for i, cmd := range p.rets {
-			if err := cmd.Err(); !errors.Is(err, placeholder.err) {
+			if err := cmd.Err(); !errors.Is(err, errPipelineNotExecuted) {
 				t.Fatalf("unexpected pipeline placeholder err(%d): %v", i, err)
 			}
 		}
-		if n := len(p.comp.client.(*proxy).cmds); n != 491 {
+		if n := len(p.comp.client.(*proxy).cmds); n != 506 {
 			t.Fatalf("unexpected pipeline commands: %v", n)
 		}
 		var pipeline [][]string
@@ -671,6 +715,80 @@ func TestPipeliner(t *testing.T) {
 	})
 }
 
+func TestPipelineLatencyExec(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	m := mock.NewClient(ctrl)
+	p := newPipeline(m)
+
+	latencyRes := mock.Result(mock.RedisArray(
+		mock.RedisArray(
+			mock.RedisString("command"),
+			mock.RedisInt64(1700000000),
+			mock.RedisInt64(15),
+			mock.RedisInt64(30),
+		),
+	))
+	resetRes := mock.Result(mock.RedisInt64(1))
+
+	m.EXPECT().DoMulti(gomock.Any(), mock.Match("LATENCY", "LATEST"), mock.Match("LATENCY", "RESET")).Return([]rueidis.RedisResult{latencyRes, resetRes})
+
+	latCmd := p.Latency(ctx)
+	resetCmd := p.LatencyReset(ctx)
+
+	if latCmd.Err() != errPipelineNotExecuted {
+		t.Fatalf("expected errPipelineNotExecuted, got %v", latCmd.Err())
+	}
+	if resetCmd.Err() != errPipelineNotExecuted {
+		t.Fatalf("expected errPipelineNotExecuted, got %v", resetCmd.Err())
+	}
+	if p.Len() != 2 {
+		t.Fatalf("expected pipeline len 2, got %d", p.Len())
+	}
+
+	rets, err := p.Exec(ctx)
+	if err != nil {
+		t.Fatalf("unexpected Exec error: %v", err)
+	}
+	if len(rets) != 2 {
+		t.Fatalf("expected 2 rets, got %d", len(rets))
+	}
+	if p.Len() != 0 {
+		t.Fatalf("expected pipeline len 0, got %d", p.Len())
+	}
+	if rets[0] != latCmd {
+		t.Fatalf("expected rets[0] to be latCmd")
+	}
+	if rets[1] != resetCmd {
+		t.Fatalf("expected rets[1] to be resetCmd")
+	}
+	if latCmd.Err() != nil {
+		t.Fatalf("unexpected latency error: %v", latCmd.Err())
+	}
+	if len(latCmd.Val()) != 1 || latCmd.Val()[0].Name != "command" {
+		t.Fatalf("unexpected latency val: %+v", latCmd.Val())
+	}
+	if resetCmd.Err() != nil {
+		t.Fatalf("unexpected reset error: %v", resetCmd.Err())
+	}
+	if resetCmd.Val() != "1" {
+		t.Fatalf("unexpected reset val: %q, want %q", resetCmd.Val(), "1")
+	}
+
+	// Test LatencyReset with events argument in pipeline
+	p2 := newPipeline(m)
+	m.EXPECT().DoMulti(gomock.Any(), mock.Match("LATENCY", "RESET", "command")).Return([]rueidis.RedisResult{resetRes})
+	resetCmd2 := p2.LatencyReset(ctx, "command")
+	rets2, err := p2.Exec(ctx)
+	if err != nil {
+		t.Fatalf("unexpected Exec error: %v", err)
+	}
+	if len(rets2) != 1 || resetCmd2.Val() != "1" {
+		t.Fatalf("unexpected reset result: %v", resetCmd2.Val())
+	}
+}
+
 var golden = `[
     ["COMMAND"],
     ["COMMAND","LIST"],
@@ -692,7 +810,7 @@ var golden = `[
     ["EXPIRE","1","1","GT"],
     ["EXPIRE","1","1","LT"],
     ["KEYS","*"],
-    ["MIGRATE","host","0","1","0","1"],
+    ["MIGRATE","host","0","1","0","1000"],
     ["MOVE","1","0"],
     ["OBJECT","REFCOUNT","1"],
     ["OBJECT","ENCODING","1"],
@@ -728,8 +846,10 @@ var golden = `[
     ["MGET","1","2"],
     ["MSET","1","2"],
     ["MSETNX","1","2"],
+    ["MSETEX","1","1","2","EX","1"],
     ["SET","1","2","EX","1"],
     ["SET","1","2"],
+    ["SET","1","3"],
     ["SETEX","1","1","2"],
     ["SET","1","2","NX","EX","1"],
     ["SET","1","2","XX","EX","1"],
@@ -763,7 +883,7 @@ var golden = `[
     ["HLEN","1"],
     ["HMGET","1","1","2"],
     ["HSET","1","1","2"],
-    ["HSET","1","1","2"],
+    ["HMSET","1","1","2"],
     ["HSETNX","1","1","2"],
     ["HVALS","1"],
     ["HRANDFIELD","1","1"],
@@ -861,6 +981,9 @@ var golden = `[
     ["XGROUP","DELCONSUMER","1","2","3"],
     ["XREADGROUP","GROUP","group","consumer","BLOCK","0","STREAMS","stream","\u003e"],
     ["XACK","1","2","3","4"],
+    ["XNACK","1","2","SILENT","IDS","2","3","4"],
+    ["XNACK","1","2","FAIL","IDS","1","3","RETRYCOUNT","5"],
+    ["XNACK","1","2","FATAL","IDS","1","3","RETRYCOUNT","5","FORCE"],
     ["XPENDING","1","2"],
     ["XPENDING","stream","group","-","+","10","consumer"],
     ["XCLAIM","stream","group","consumer","0","1-0","2-0","3-0"],
@@ -906,6 +1029,7 @@ var golden = `[
     ["ZRANGE","zset","4","1","BYSCORE","REV","LIMIT","1","2","WITHSCORES"],
     ["ZRANGESTORE","1","zset","4","1","BYSCORE","REV","LIMIT","1","2"],
     ["ZRANK","1","2"],
+    ["INFO"],
     ["ZRANK","1","2","WITHSCORE"],
     ["ZREM","1","1","2"],
     ["ZREMRANGEBYRANK","1","1","2"],
@@ -935,7 +1059,7 @@ var golden = `[
     ["CLIENT","KILL","1"],
     ["CLIENT","KILL","1","2"],
     ["CLIENT","LIST"],
-    ["CLIENT","PAUSE","1"],
+    ["CLIENT","PAUSE","1000"],
     ["CLIENT","UNPAUSE"],
     ["CLIENT","ID"],
     ["CLIENT","UNBLOCK","1"],
@@ -957,6 +1081,8 @@ var golden = `[
     ["SHUTDOWN","SAVE"],
     ["SHUTDOWN","NOSAVE"],
     ["TIME"],
+    ["WAIT","1","1000"],
+    ["WAITAOF","0","1","1000"],
     ["DEBUG","OBJECT","1"],
     ["READONLY"],
     ["READWRITE"],
@@ -1025,6 +1151,9 @@ var golden = `[
     ["ACL","LOG","1"],
     ["ACL","CAT"],
     ["ACL","LIST"],
+    ["ACL","USERS"],
+    ["ACL","WHOAMI"],
+    ["ACL","GENPASS","128"],
     ["ACL","LOG","RESET"],
     ["ACL","CAT","read"],
     ["TFUNCTION","LOAD","1"],
@@ -1127,7 +1256,7 @@ var golden = `[
     ["TS.RANGE","1","1","1","COUNT","10"],
     ["TS.MRANGE","1","1","FILTER","1"],
     ["TS.MRANGE","1","1","COUNT","10","FILTER","1"],
-    ["TS.MRANGE","1","1","FILTER","1"],
+    ["TS.MREVRANGE","1","1","FILTER","1"],
     ["TS.MREVRANGE","1","1","COUNT","10","FILTER","1"],
     ["TS.MGET","FILTER","1"],
     ["TS.MGET","LATEST","FILTER","1"],
@@ -1159,8 +1288,12 @@ var golden = `[
     ["JSON.TOGGLE","1","1"],
     ["JSON.TYPE","1","1"],
     ["SLAVEOF","NO","ONE"],
+	["REPLICAOF","NO","ONE"],
     ["SLOWLOG","GET","1"],
+	["SLOWLOG","LEN"],
     ["SLOWLOG","RESET"],
+    ["LATENCY","LATEST"],
+    ["LATENCY","RESET"],
     ["CLUSTER","MYSHARDID"],
     ["MODULE","LOADEX","/","CONFIG","k","v","ARGS","1","2"]
 ]`

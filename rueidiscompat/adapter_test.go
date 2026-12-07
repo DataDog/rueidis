@@ -30,7 +30,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -38,8 +40,10 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"go.uber.org/mock/gomock"
 
 	"github.com/redis/rueidis"
+	"github.com/redis/rueidis/mock"
 )
 
 type TimeValue struct {
@@ -269,6 +273,21 @@ func testAdapter(resp3 bool) {
 			Expect(ping.Val()).To(Equal("PONG"))
 		})
 
+		if resp3 {
+			It("should Wait and WaitAOF", func() {
+				waited, err := adapter.Wait(ctx, 0, time.Second).Result()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(waited).To(Equal(int64(0)))
+
+				waitedAOF, err := adapter.WaitAOF(ctx, 0, 0, time.Second).Result()
+				if err != nil && (strings.Contains(strings.ToLower(err.Error()), "unknown command") || strings.Contains(strings.ToLower(err.Error()), "err unknown")) {
+					Skip("WAITAOF is not supported by the test server engine")
+				}
+				Expect(err).NotTo(HaveOccurred())
+				Expect(waitedAOF).To(Equal([]int64{0, 0}))
+			})
+		}
+
 		It("should Migrate", func() {
 			var r *StatusCmd
 			if resp3 {
@@ -352,6 +371,15 @@ func testAdapter(resp3 bool) {
 			Expect(info.Val()).NotTo(Equal(""))
 		})
 
+		It("should InfoMap", func() {
+			info := adapter.InfoMap(ctx)
+			Expect(info.Err()).NotTo(HaveOccurred())
+			m, err := info.Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(m).NotTo(BeEmpty())
+			Expect(m).To(HaveKey("CPU"))
+		})
+
 		It("should Info cpu", func() {
 			info := adapter.Info(ctx, "cpu")
 			Expect(info.Err()).NotTo(HaveOccurred())
@@ -370,6 +398,12 @@ func testAdapter(resp3 bool) {
 			Eventually(func() string {
 				return adapter.Save(ctx).Val()
 			}, "10s").Should(Equal("OK"))
+		})
+
+		It("should ReplicaOf", func() {
+			r := adapter.ReplicaOf(ctx, "NO", "ONE")
+			Expect(r.Err()).NotTo(HaveOccurred())
+			Expect(r.Val()).To(Equal("OK"))
 		})
 
 		It("should Time", func() {
@@ -1474,6 +1508,120 @@ func testAdapter(resp3 bool) {
 			Expect(getRange.Val()).To(Equal("string"))
 		})
 
+		It("should GetToBuffer", func() {
+			set := adapter.Set(ctx, "key", "hello", 0)
+			Expect(set.Err()).NotTo(HaveOccurred())
+			Expect(set.Val()).To(Equal("OK"))
+
+			buf := make([]byte, 32)
+			get := adapter.GetToBuffer(ctx, "key", buf)
+
+			n, err := get.Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(n).To(Equal(5))
+			Expect(get.Val()).To(Equal(5))
+			Expect(get.Bytes()).To(Equal([]byte("hello")))
+		})
+
+		It("should GetToBuffer with exact size buffer", func() {
+			set := adapter.Set(ctx, "key", "hello", 0)
+			Expect(set.Err()).NotTo(HaveOccurred())
+
+			buf := make([]byte, 5)
+			get := adapter.GetToBuffer(ctx, "key", buf)
+
+			n, err := get.Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(n).To(Equal(5))
+			Expect(get.Bytes()).To(Equal([]byte("hello")))
+		})
+
+		It("should GetToBuffer with larger buffer", func() {
+			set := adapter.Set(ctx, "key", "hello", 0)
+			Expect(set.Err()).NotTo(HaveOccurred())
+
+			buf := make([]byte, 100)
+			get := adapter.GetToBuffer(ctx, "key", buf)
+
+			n, err := get.Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(n).To(Equal(5))
+			Expect(len(get.Bytes())).To(Equal(5))
+			Expect(get.Bytes()).To(Equal([]byte("hello")))
+		})
+
+		It("should GetToBuffer with small buffer and keep connection usable", func() {
+			set := adapter.Set(ctx, "large", "hello world", 0)
+			Expect(set.Err()).NotTo(HaveOccurred())
+
+			set = adapter.Set(ctx, "next", "second", 0)
+			Expect(set.Err()).NotTo(HaveOccurred())
+
+			buf := make([]byte, 5)
+			get := adapter.GetToBuffer(ctx, "large", buf)
+
+			n, err := get.Result()
+			Expect(n).To(Equal(5))
+			Expect(err).To(HaveOccurred())
+			Expect(err).To(MatchError(io.ErrShortBuffer))
+			Expect(get.Bytes()).To(Equal([]byte("hello")))
+
+			value, err := adapter.Get(ctx, "next").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(value).To(Equal("second"))
+		})
+
+		It("should GetToBuffer preserve missing key semantics", func() {
+			buf := make([]byte, 32)
+			get := adapter.GetToBuffer(ctx, "gtb-missing", buf)
+
+			n, err := get.Result()
+			Expect(n).To(Equal(0))
+			Expect(rueidis.IsRedisNil(err)).To(BeTrue())
+			Expect(get.Bytes()).To(BeEmpty())
+		})
+
+		It("should GetToBuffer handle empty value", func() {
+			set := adapter.Set(ctx, "gtb-empty", "", 0)
+			Expect(set.Err()).NotTo(HaveOccurred())
+
+			buf := make([]byte, 32)
+			get := adapter.GetToBuffer(ctx, "gtb-empty", buf)
+
+			n, err := get.Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(n).To(Equal(0))
+			Expect(get.Bytes()).To(BeEmpty())
+		})
+
+		It("should GetToBuffer preserve binary payload", func() {
+			value := []byte{0x00, 0x01, 0xff, 0x7f, 0x80}
+			set := adapter.Set(ctx, "gtb-binary", string(value), 0)
+			Expect(set.Err()).NotTo(HaveOccurred())
+
+			buf := make([]byte, len(value))
+			get := adapter.GetToBuffer(ctx, "gtb-binary", buf)
+
+			n, err := get.Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(n).To(Equal(len(value)))
+			Expect(get.Bytes()).To(Equal(value))
+		})
+
+		It("should GetToBuffer handle large payload", func() {
+			value := strings.Repeat("x", 1024*1024)
+			set := adapter.Set(ctx, "gtb-large-payload", value, 0)
+			Expect(set.Err()).NotTo(HaveOccurred())
+
+			buf := make([]byte, len(value))
+			get := adapter.GetToBuffer(ctx, "gtb-large-payload", buf)
+
+			n, err := get.Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(n).To(Equal(len(value)))
+			Expect(get.Bytes()).To(Equal([]byte(value)))
+		})
+
 		It("should GetSet", func() {
 			incr := adapter.Incr(ctx, "key")
 			Expect(incr.Err()).NotTo(HaveOccurred())
@@ -1681,6 +1829,7 @@ func testAdapter(resp3 bool) {
 			Expect(mSetNX.Err()).NotTo(HaveOccurred())
 			Expect(mSetNX.Val()).To(Equal(true))
 		})
+
 		It("SetWithArgs should panic wrong mode", func() {
 			Expect(func() {
 				adapter.SetArgs(ctx, "key", "hello", SetArgs{Mode: "ANY"})
@@ -1950,6 +2099,16 @@ func testAdapter(resp3 bool) {
 			Expect(get.Val()).To(Equal("hello"))
 		})
 
+		It("should SetFromBuffer", func() {
+			set := adapter.SetFromBuffer(ctx, "key", []byte("hello"))
+			Expect(set.Err()).NotTo(HaveOccurred())
+			Expect(set.Val()).To(Equal("OK"))
+
+			get := adapter.Get(ctx, "key")
+			Expect(get.Err()).NotTo(HaveOccurred())
+			Expect(get.Val()).To(Equal("hello"))
+		})
+
 		It("should SetEX", func() {
 			err := adapter.SetEX(ctx, "key", "hello", 1*time.Second).Err()
 			Expect(err).NotTo(HaveOccurred())
@@ -2197,6 +2356,10 @@ func testAdapter(resp3 bool) {
 				Expect(err).NotTo(HaveOccurred())
 				Expect(len(limitedLogEntries)).To(Equal(2))
 
+				defaultLogEntries, err := adapter.ACLLog(ctx, 0).Result()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(len(defaultLogEntries)).To(Equal(6))
+
 				// cleanup after creating the user
 				err = adapter.ACLDelUser(ctx, "test").Err()
 				Expect(err).NotTo(HaveOccurred())
@@ -2250,6 +2413,59 @@ func testAdapter(resp3 bool) {
 				dryRun := adapter.ACLDryRun(ctx, "default", "get", "randomKey")
 				Expect(dryRun.Err()).NotTo(HaveOccurred())
 				Expect(dryRun.Val()).To(Equal("OK"))
+			})
+
+			It("should list ACL rules via ACLList", func() {
+				users, err := adapter.ACLList(ctx).Result()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(users).NotTo(BeEmpty())
+			})
+
+			It("should work in pipeline with ACLList and ACLDryRun", func() {
+				pipe := adapter.Pipeline()
+				listCmd := pipe.ACLList(ctx)
+				dryRunCmd := pipe.ACLDryRun(ctx, "default", "get", "randomKey")
+				_, err := pipe.Exec(ctx)
+				Expect(err).NotTo(HaveOccurred())
+
+				users, err := listCmd.Result()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(users).NotTo(BeEmpty())
+
+				dryRunRes, err := dryRunCmd.Result()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(dryRunRes).To(Equal("OK"))
+			})
+
+			It("should support ACLUsers, ACLWhoAmI, and ACLGenPass", func() {
+				who, err := adapter.ACLWhoAmI(ctx).Result()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(who).To(Equal("default"))
+
+				users, err := adapter.ACLUsers(ctx).Result()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(users).To(ContainElement("default"))
+
+				pass, err := adapter.ACLGenPass(ctx, 0).Result()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(len(pass)).To(Equal(64)) // 256-bit hex = 64 chars
+
+				passShort, err := adapter.ACLGenPass(ctx, 64).Result()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(len(passShort)).To(Equal(16)) // 64-bit hex = 16 chars
+			})
+
+			It("should pipeline ACLUsers, ACLWhoAmI, and ACLGenPass", func() {
+				pipe := adapter.Pipeline()
+				whoCmd := pipe.ACLWhoAmI(ctx)
+				usersCmd := pipe.ACLUsers(ctx)
+				passCmd := pipe.ACLGenPass(ctx, 128)
+				_, err := pipe.Exec(ctx)
+				Expect(err).NotTo(HaveOccurred())
+
+				Expect(whoCmd.Val()).To(Equal("default"))
+				Expect(usersCmd.Val()).To(ContainElement("default"))
+				Expect(len(passCmd.Val())).To(Equal(32)) // 128-bit hex = 32 chars
 			})
 
 			It("lists acl categories and subcategories", func() {
@@ -4500,6 +4716,11 @@ func testAdapter(resp3 bool) {
 				Score:  1,
 				Member: "one",
 			}}))
+
+			// the key is gone after every member is popped
+			members, err = adapter.ZPopMax(ctx, "zset").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(members).To(BeEmpty())
 		})
 
 		It("should ZPopMin", func() {
@@ -4567,6 +4788,11 @@ func testAdapter(resp3 bool) {
 				Score:  3,
 				Member: "three",
 			}}))
+
+			// the key is gone after every member is popped
+			members, err = adapter.ZPopMin(ctx, "zset").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(members).To(BeEmpty())
 		})
 
 		It("should ZRange", func() {
@@ -5912,6 +6138,16 @@ func testAdapter(resp3 bool) {
 				Expect(n).To(Equal(int64(1)))
 			})
 
+			It("should XPending when the group has no pending entries", func() {
+				n, err := adapter.XAck(ctx, "stream", "group", "1-0", "2-0", "3-0").Result()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(n).To(Equal(int64(3)))
+
+				info, err := adapter.XPending(ctx, "stream", "group").Result()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(info).To(Equal(XPending{Count: 0}))
+			})
+
 			if resp3 {
 				It("should XPending", func() {
 					info, err := adapter.XPending(ctx, "stream", "group").Result()
@@ -6050,6 +6286,20 @@ func testAdapter(resp3 bool) {
 
 			It("should XAck", func() {
 				n, err := adapter.XAck(ctx, "stream", "group", "1-0", "2-0", "4-0").Result()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(n).To(Equal(int64(2)))
+			})
+
+			It("should XNack", func() {
+				n, err := adapter.XNack(ctx, XNackArgs{
+					Stream: "stream",
+					Group:  "group",
+					Mode:   XNackModeSilent,
+					IDs:    []string{"1-0", "2-0", "4-0"},
+				}).Result()
+				if err != nil && (strings.Contains(err.Error(), "unknown command") || strings.Contains(err.Error(), "ERR unknown")) {
+					return
+				}
 				Expect(err).NotTo(HaveOccurred())
 				Expect(n).To(Equal(int64(2)))
 			})
@@ -7446,6 +7696,43 @@ func testAdapterCache(resp3 bool) {
 				result, err := adapter.SlowLogGet(ctx, -1).Result()
 				Expect(err).NotTo(HaveOccurred())
 				Expect(len(result)).NotTo(BeZero())
+			})
+		})
+
+		Describe("SlowLogLen", func() {
+			It("returns the number of slow queries", func() {
+				const key = "slowlog-log-slower-than"
+
+				old := adapter.ConfigGet(ctx, key).Val()
+				adapter.ConfigSet(ctx, key, "0")
+				defer adapter.ConfigSet(ctx, key, old[key])
+
+				Expect(adapter.SlowLogReset(ctx).Err()).NotTo(HaveOccurred())
+				adapter.Set(ctx, "slowlog-len-test", "true", 0)
+
+				length, err := adapter.SlowLogLen(ctx).Result()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(length).To(BeNumerically(">", 0))
+			})
+		})
+
+		Describe("Latency", func() {
+			It("returns latest latency events", func() {
+				result, err := adapter.Latency(ctx).Result()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result).NotTo(BeNil())
+			})
+		})
+
+		Describe("LatencyReset", func() {
+			It("resets latency events", func() {
+				err := adapter.LatencyReset(ctx).Err()
+				Expect(err).NotTo(HaveOccurred())
+			})
+
+			It("resets specific latency events", func() {
+				err := adapter.LatencyReset(ctx, "command").Err()
+				Expect(err).NotTo(HaveOccurred())
 			})
 		})
 	}
@@ -11225,6 +11512,8 @@ func testAdapterCache(resp3 bool) {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(len(result)).To(BeEquivalentTo(2))
 			Expect(len(result["a"][2].([]interface{}))).To(BeEquivalentTo(100))
+			Expect(result["a"][2].([]interface{})[0]).To(BeEquivalentTo([]interface{}{int64(99), 1.0}))
+			Expect(result["a"][2].([]interface{})[99]).To(BeEquivalentTo([]interface{}{int64(0), 0.0}))
 			// Test Count
 			mrangeOpt := &TSMRevRangeOptions{Count: 10}
 			result, err = adapter.TSMRevRangeWithArgs(ctx, 0, 200, []string{"Test=This"}, mrangeOpt).Result()
@@ -12173,6 +12462,373 @@ func testAdapterRedis86() {
 			Expect(res.IIDsTracked).To(BeNumerically(">=", 0))
 			Expect(res.IIDsAdded).To(BeNumerically(">=", 0))
 			Expect(res.IIDsDuplicates).To(BeNumerically(">=", 0))
+		})
+
+		It("should HSetEXWithArgs apply ExpirationType without a Condition", func() {
+			res, err := adapter.HSetEXWithArgs(ctx, "hsetex-no-condition", &HSetEXOptions{
+				ExpirationType: HSetEXExpirationEX,
+				ExpirationVal:  100,
+			}, "field1", "value1").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res).To(Equal(int64(1)))
+
+			val, err := adapter.HGet(ctx, "hsetex-no-condition", "field1").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(val).To(Equal("value1"))
+
+			ttl, err := adapter.HTTL(ctx, "hsetex-no-condition", "field1").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ttl).To(HaveLen(1))
+			Expect(ttl[0]).To(BeNumerically(">", 0))
+			Expect(ttl[0]).To(BeNumerically("<=", 100))
+		})
+
+		It("should MSetEX", func() {
+			// Test MSetEX with EX (seconds)
+			// Returns 1 when all keys are successfully set
+			mSetEX := adapter.MSetEX(ctx, MSetEXArgs{
+				Expiration: &ExpirationOption{
+					Mode:  EX,
+					Value: 10,
+				},
+			}, "key1", "hello1", "key2", "hello2")
+			Expect(mSetEX.Err()).NotTo(HaveOccurred())
+			Expect(mSetEX.Val()).To(Equal(int64(1)))
+			// Verify values were set
+			val1, err := adapter.Get(ctx, "key1").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(val1).To(Equal("hello1"))
+
+			val2, err := adapter.Get(ctx, "key2").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(val2).To(Equal("hello2"))
+
+			// Verify TTL was set
+			ttl1, err := adapter.TTL(ctx, "key1").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ttl1).To(BeNumerically(">", 0))
+			Expect(ttl1).To(BeNumerically("<=", 10*time.Second))
+
+			// Clean up
+			adapter.Del(ctx, "key1", "key2")
+
+			// Test MSetEX with NX condition
+			// Returns 1 when condition is satisfied and keys are set
+			mSetEX = adapter.MSetEX(ctx, MSetEXArgs{
+				Condition: NX,
+				Expiration: &ExpirationOption{
+					Mode:  EX,
+					Value: 10,
+				},
+			}, "key3", "hello3", "key4", "hello4")
+			Expect(mSetEX.Err()).NotTo(HaveOccurred())
+			Expect(mSetEX.Val()).To(Equal(int64(1)))
+
+			// Try again with NX - should fail if keys exist
+			mSetEX = adapter.MSetEX(ctx, MSetEXArgs{
+				Condition: NX,
+				Expiration: &ExpirationOption{
+					Mode:  EX,
+					Value: 10,
+				},
+			}, "key3", "new_value", "key5", "hello5")
+			Expect(mSetEX.Err()).NotTo(HaveOccurred())
+			Expect(mSetEX.Val()).To(Equal(int64(0))) // 0 because key3 already exists
+
+			// Verify original value is still there
+			val3, err := adapter.Get(ctx, "key3").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(val3).To(Equal("hello3"))
+
+			// Clean up
+			adapter.Del(ctx, "key3", "key4", "key5")
+		})
+
+		It("should MSetEX with PX (milliseconds)", func() {
+			// Test MSetEX with PX (milliseconds)
+			mSetEX := adapter.MSetEX(ctx, MSetEXArgs{
+				Expiration: &ExpirationOption{
+					Mode:  PX,
+					Value: 5000, // 5000 milliseconds = 5 seconds
+				},
+			}, "msetex_px_key1", "value1", "msetex_px_key2", "value2")
+			Expect(mSetEX.Err()).NotTo(HaveOccurred())
+			Expect(mSetEX.Val()).To(Equal(int64(1)))
+
+			// Verify values were set
+			val1, err := adapter.Get(ctx, "msetex_px_key1").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(val1).To(Equal("value1"))
+
+			// Verify PTTL is correct (within 5-second range)
+			pttl, err := adapter.PTTL(ctx, "msetex_px_key1").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(pttl).To(BeNumerically(">", 0))
+			Expect(pttl).To(BeNumerically("<=", 5000*time.Millisecond))
+
+			// Clean up
+			adapter.Del(ctx, "msetex_px_key1", "msetex_px_key2")
+		})
+
+		It("should MSetEX with EXAT (Unix timestamp in seconds)", func() {
+			// Test MSetEX with EXAT - set to expire 10 seconds from now
+			futureTime := time.Now().Add(10 * time.Second)
+			exatValue := futureTime.Unix()
+
+			mSetEX := adapter.MSetEX(ctx, MSetEXArgs{
+				Expiration: &ExpirationOption{
+					Mode:  EXAT,
+					Value: exatValue,
+				},
+			}, "msetex_exat_key1", "value1", "msetex_exat_key2", "value2")
+			Expect(mSetEX.Err()).NotTo(HaveOccurred())
+			Expect(mSetEX.Val()).To(Equal(int64(1)))
+
+			// Verify values were set
+			val1, err := adapter.Get(ctx, "msetex_exat_key1").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(val1).To(Equal("value1"))
+
+			// Verify TTL is within expected range (close to 10 seconds)
+			ttl, err := adapter.TTL(ctx, "msetex_exat_key1").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ttl).To(BeNumerically(">", 0))
+			Expect(ttl).To(BeNumerically("<=", 10*time.Second))
+
+			// Clean up
+			adapter.Del(ctx, "msetex_exat_key1", "msetex_exat_key2")
+		})
+
+		It("should MSetEX with PXAT (Unix timestamp in milliseconds)", func() {
+			// Test MSetEX with PXAT - set to expire 10 seconds from now
+			futureTime := time.Now().Add(10 * time.Second)
+			pxatValue := futureTime.UnixMilli()
+
+			mSetEX := adapter.MSetEX(ctx, MSetEXArgs{
+				Expiration: &ExpirationOption{
+					Mode:  PXAT,
+					Value: pxatValue,
+				},
+			}, "msetex_pxat_key1", "value1", "msetex_pxat_key2", "value2")
+			Expect(mSetEX.Err()).NotTo(HaveOccurred())
+			Expect(mSetEX.Val()).To(Equal(int64(1)))
+
+			// Verify values were set
+			val1, err := adapter.Get(ctx, "msetex_pxat_key1").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(val1).To(Equal("value1"))
+
+			// Verify PTTL is within expected range
+			pttl, err := adapter.PTTL(ctx, "msetex_pxat_key1").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(pttl).To(BeNumerically(">", 0))
+			Expect(pttl).To(BeNumerically("<=", 10*time.Second))
+
+			// Clean up
+			adapter.Del(ctx, "msetex_pxat_key1", "msetex_pxat_key2")
+		})
+
+		It("should MSetEX with KEEPTTL (preserve existing TTL)", func() {
+			// First, set a key with a TTL
+			adapter.Set(ctx, "msetex_keepttl_key1", "original_value", 30*time.Second)
+
+			// Get original TTL
+			originalTTL, _ := adapter.TTL(ctx, "msetex_keepttl_key1").Result()
+
+			// Now use MSetEX with KEEPTTL to update value while keeping TTL
+			mSetEX := adapter.MSetEX(ctx, MSetEXArgs{
+				Expiration: &ExpirationOption{
+					Mode: KEEPTTL,
+				},
+			}, "msetex_keepttl_key1", "updated_value", "msetex_keepttl_key2", "value2")
+			Expect(mSetEX.Err()).NotTo(HaveOccurred())
+			Expect(mSetEX.Val()).To(Equal(int64(1)))
+
+			// Verify values were updated
+			val1, err := adapter.Get(ctx, "msetex_keepttl_key1").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(val1).To(Equal("updated_value"))
+
+			// Verify TTL is preserved (should be approximately the same as before)
+			newTTL, err := adapter.TTL(ctx, "msetex_keepttl_key1").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(newTTL).To(BeNumerically(">", 0))
+			// TTL should be slightly less than original (due to time passing)
+			Expect(newTTL).To(BeNumerically("<=", originalTTL))
+
+			// Clean up
+			adapter.Del(ctx, "msetex_keepttl_key1", "msetex_keepttl_key2")
+		})
+
+		It("should MSetEX with XX condition (success)", func() {
+			// First, set existing keys
+			adapter.Set(ctx, "msetex_xx_existing1", "old_value1", 0)
+			adapter.Set(ctx, "msetex_xx_existing2", "old_value2", 0)
+
+			// Now use MSetEX with XX condition to update existing keys
+			mSetEX := adapter.MSetEX(ctx, MSetEXArgs{
+				Condition: XX,
+				Expiration: &ExpirationOption{
+					Mode:  EX,
+					Value: 10,
+				},
+			}, "msetex_xx_existing1", "new_value1", "msetex_xx_existing2", "new_value2")
+			Expect(mSetEX.Err()).NotTo(HaveOccurred())
+			Expect(mSetEX.Val()).To(Equal(int64(1)))
+
+			// Verify values were updated
+			val1, err := adapter.Get(ctx, "msetex_xx_existing1").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(val1).To(Equal("new_value1"))
+
+			// Verify TTL was set
+			ttl, err := adapter.TTL(ctx, "msetex_xx_existing1").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ttl).To(BeNumerically(">", 0))
+
+			// Clean up
+			adapter.Del(ctx, "msetex_xx_existing1", "msetex_xx_existing2")
+		})
+
+		It("should MSetEX with XX condition (failure - key does not exist)", func() {
+			// Try to use XX condition with non-existent keys
+			mSetEX := adapter.MSetEX(ctx, MSetEXArgs{
+				Condition: XX,
+				Expiration: &ExpirationOption{
+					Mode:  EX,
+					Value: 10,
+				},
+			}, "msetex_xx_nonexist1", "value1", "msetex_xx_nonexist2", "value2")
+			Expect(mSetEX.Err()).NotTo(HaveOccurred())
+			Expect(mSetEX.Val()).To(Equal(int64(0))) // Should return 0 since keys don't exist
+
+			// Verify keys were NOT created
+			exists, err := adapter.Exists(ctx, "msetex_xx_nonexist1", "msetex_xx_nonexist2").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(exists).To(Equal(int64(0)))
+
+			// Clean up
+			adapter.Del(ctx, "msetex_xx_nonexist1", "msetex_xx_nonexist2")
+		})
+
+		It("should MSetEX with multiple key-value pairs (>2)", func() {
+			// Test MSetEX with 3 key-value pairs
+			mSetEX := adapter.MSetEX(ctx, MSetEXArgs{
+				Expiration: &ExpirationOption{
+					Mode:  EX,
+					Value: 10,
+				},
+			}, "msetex_multi1", "value1", "msetex_multi2", "value2", "msetex_multi3", "value3")
+			Expect(mSetEX.Err()).NotTo(HaveOccurred())
+			Expect(mSetEX.Val()).To(Equal(int64(1)))
+
+			// Verify all values were set
+			val1, _ := adapter.Get(ctx, "msetex_multi1").Result()
+			Expect(val1).To(Equal("value1"))
+
+			val2, _ := adapter.Get(ctx, "msetex_multi2").Result()
+			Expect(val2).To(Equal("value2"))
+
+			val3, _ := adapter.Get(ctx, "msetex_multi3").Result()
+			Expect(val3).To(Equal("value3"))
+
+			// Verify all have TTL
+			ttl1, _ := adapter.TTL(ctx, "msetex_multi1").Result()
+			Expect(ttl1).To(BeNumerically(">", 0))
+
+			// Clean up
+			adapter.Del(ctx, "msetex_multi1", "msetex_multi2", "msetex_multi3")
+		})
+
+		It("should MSetEX reject odd number of arguments", func() {
+			// Test MSetEX with odd number of arguments (should fail)
+			mSetEX := adapter.MSetEX(ctx, MSetEXArgs{
+				Expiration: &ExpirationOption{
+					Mode:  EX,
+					Value: 10,
+				},
+			}, "key1", "value1", "key2") // Odd number: 3 args
+			Expect(mSetEX.Err()).To(HaveOccurred())
+
+			// Clean up
+			adapter.Del(ctx, "key1", "key2")
+		})
+
+		It("should compare MSetEX expiration", func() {
+			adapter.Del(ctx, "compare1", "compare2")
+
+			result := adapter.MSetEX(ctx, MSetEXArgs{
+				Expiration: &ExpirationOption{
+					Mode:  EX,
+					Value: 1,
+				},
+			}, "compare1", "value1", "compare2", "value2")
+
+			Expect(result.Err()).NotTo(HaveOccurred())
+			Expect(result.Val()).To(Equal(int64(1)))
+
+			pttl1 := adapter.PTTL(ctx, "compare1").Val()
+			pttl2 := adapter.PTTL(ctx, "compare2").Val()
+
+			Expect(pttl1).To(BeNumerically(">", 0))
+			Expect(pttl2).To(BeNumerically(">", 0))
+
+			Eventually(func() int64 {
+				return adapter.Exists(ctx, "compare1").Val()
+			}, 2*time.Second, 50*time.Millisecond).Should(Equal(int64(0)))
+
+			Eventually(func() int64 {
+				return adapter.Exists(ctx, "compare2").Val()
+			}, 2*time.Second, 50*time.Millisecond).Should(Equal(int64(0)))
+		})
+
+		It("should MSetEX work with pipeline", func() {
+			pipe := adapter.Pipeline()
+
+			// Add MSetEX command to pipeline
+			mSetEX := pipe.MSetEX(ctx, MSetEXArgs{
+				Expiration: &ExpirationOption{
+					Mode:  EX,
+					Value: 10,
+				},
+			}, "pipeline_msetex1", "value1", "pipeline_msetex2", "value2")
+
+			// Execute pipeline
+			_, err := pipe.Exec(ctx)
+			Expect(err).NotTo(HaveOccurred())
+
+			// Verify command result
+			Expect(mSetEX.Val()).To(Equal(int64(1)))
+
+			// Verify values were actually set
+			val1, err := adapter.Get(ctx, "pipeline_msetex1").Result()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(val1).To(Equal("value1"))
+
+			// Clean up
+			adapter.Del(ctx, "pipeline_msetex1", "pipeline_msetex2")
+		})
+
+		It("should MSetEX reject empty values", func() {
+			mSetEX := adapter.MSetEX(ctx, MSetEXArgs{
+				Expiration: &ExpirationOption{Mode: EX, Value: 10},
+			})
+			Expect(mSetEX.Err()).To(HaveOccurred())
+		})
+
+		It("should MSetEX reject empty map", func() {
+			empty := map[string]string{}
+			mSetEX := adapter.MSetEX(ctx, MSetEXArgs{
+				Expiration: &ExpirationOption{Mode: EX, Value: 10},
+			}, empty)
+			Expect(mSetEX.Err()).To(HaveOccurred())
+		})
+
+		It("should MSetEX reject invalid condition", func() {
+			mSetEX := adapter.MSetEX(ctx, MSetEXArgs{
+				Condition: "INVALID",
+			}, "key1", "val1")
+			Expect(mSetEX.Err()).To(HaveOccurred())
 		})
 	})
 }
@@ -13750,4 +14406,42 @@ func _assert_geosearch_result(result *FTSearchResult, expectedDocIDs []string) {
 	}
 	Expect(ids).To(ConsistOf(expectedDocIDs))
 	Expect(result.Total).To(BeEquivalentTo(len(expectedDocIDs)))
+}
+
+// MIGRATE's timeout argument is in milliseconds (https://redis.io/docs/latest/commands/migrate/)
+// and Migrate accepts a time.Duration, so 30s belongs on the wire as "30000". A
+// positive sub-millisecond duration is clamped to 1ms, like formatMs does.
+func TestMigrateTimeoutIsInMilliseconds(t *testing.T) {
+	for _, tc := range []struct {
+		timeout time.Duration
+		want    string
+	}{
+		{30 * time.Second, "30000"},
+		{1500 * time.Millisecond, "1500"},
+		{time.Nanosecond, "1"},
+	} {
+		t.Run(tc.timeout.String(), func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+
+			client := mock.NewClient(ctrl)
+			var got []string
+			client.EXPECT().Do(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, cmd rueidis.Completed) rueidis.RedisResult {
+					got = append([]string(nil), cmd.Commands()...)
+					return mock.Result(mock.RedisString("OK"))
+				},
+			)
+
+			adapter := NewAdapter(client)
+			if err := adapter.Migrate(context.Background(), "127.0.0.1", 6380, "key", 0, tc.timeout).Err(); err != nil {
+				t.Fatalf("Migrate: %v", err)
+			}
+
+			want := []string{"MIGRATE", "127.0.0.1", "6380", "key", "0", tc.want}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("MIGRATE timeout is sent in the wrong unit:\n got: %q\nwant: %q", got, want)
+			}
+		})
+	}
 }
